@@ -56,8 +56,20 @@ paths:
         | Accept contains       | Behaviour |
         |-----------------------|-----------|
         | `text/event-stream`   | SSE stream: `row` / `status` / `end` / `err` events |
+        | `application/json` or `application/x-ndjson` | NDJSON stream (same rows, JSON lines) - see below |
         | `text/html`           | Instant-loading shell page; its inline script re-opens the same URL as an EventSource - survives response-buffering proxies |
         | anything else (curl)  | Plain streaming HTML page, rows inline as they arrive |
+
+        `?output=json` also forces the NDJSON stream regardless of
+        `Accept`. NDJSON emits one object per line:
+        `{"type":"status","msg":..}` progress, `{"type":"hb"}` keepalive,
+        `{"type":"row","cert_index":..,"seen":..,"not_before":..,
+        "not_after":..,"cn":..,"domain":..,"serial_number":..,"o":..,
+        "hostnames":[..]}` per cert, `{"type":"name","domain":..,
+        "cert_index":..,"count":..,"first_seen":..,"example":..}` per `names:` row,
+        `{"type":"error","msg":..}` on failure, and a terminating
+        `{"type":"end","kind":..,"count":..,"truncated":..,
+        "next_after":..,"next_afterd":..,"elapsed_ms":..}`.
 
         **Query grammar** (value of `q`, case-insensitive prefixes,
         domain literals lowercased):
@@ -72,10 +84,32 @@ paths:
         | `foo%`, `foo*.com` | pattern with literal prefix | domain PK range scan |
         | `domain:x` | literal `root_domain` field match (eTLD+1) | `certs_dom` when x is a valid eTLD+1, else `i_rd` bloom fallback |
         | `names:<filter>` | distinct names + latest cert_index + row count | `GROUP BY domain` on certs |
+        | `names:<filter>` + `dedup=1` | folded to registrable domains (eTLD+1) | `GROUP BY root_domain` on certs |
         | `fp:<hex>`, `fingerprint:<hex>`, bare 64-hex | SHA-256 fingerprint | `i_fp` bloom - slow |
         | `serial:<n>` | serial number | `i_sn` bloom - slow |
         | `cn:<name>` | subject CN exact | `i_cn` bloom - slow |
         | `idx:<n>`, bare integer | cert_index | `certs_idx` + domain PK seeks |
+        | `issuer:<ca>` | case-insensitive substring on the issuer DN (`/C=US/O=.../CN=...`) | `issuer` column scan - rows without a recorded issuer (pre-column, CA never logged) are unreachable |
+        | `aki:<hex>` | authority_key_identifier exact match - the signing CA's key id | `authority_key_identifier` column scan - input is normalized to `keyid:aa:bb:` form, so `aki:90:77:92:...`, `aki:907792...` and `aki:keyid:90:77:92:...` are equivalent |
+        | `ski:<hex>` | subject_key_identifier exact match - the cert's own key id | `subject_key_identifier` column scan - same normalization as `aki:` |
+        | `eku:<purpose>` | extended key usage - case-insensitive substring on the comma-separated EKU list (`serverAuth`, `clientAuth`, `codeSigning`, `emailProtection`, `timeStamping`, `OCSPSigning`, ...) | `extended_key_usage` column scan - rows predating the parser fix carry '' |
+        | `c:<cc>` | subject country, exact (any case) | `c` column scan |
+        | `o:/ou:/st:/l:<text>` | subject DN component, case-insensitive substring | column scan |
+        | `ca:` / `ca:0` | CA certs only / leaf-only | `basic_constraints` scan |
+        | `selfsigned:` | issuer DN = subject DN (`issuer = aggregated`) | column scan |
+        | `wildcard:` | SAN names starting with `*` | `domain` scan (narrow via `certs_idx`) |
+        | `valid:` | `not_before <= now <= not_after` (unlike `noexp` also drops not-yet-valid) | column scan |
+        | `exp<|><n><d|h|w>` / `nb<|><n><d|h|w>` | validity window - `exp<30d` expires within 30 days, `nb<7d` issued within 7 days; bare int = epoch | `not_after`/`not_before` scan |
+
+        **Compound queries.** Space-separated terms AND together:
+        `example.com issuer:encrypt eku:serverAuth exp<30d`. Domain
+        terms supply the index path (multi-domain = `cert_index` set
+        intersection) and result rows show SANs matching any domain
+        term; other prefixes filter at cert level. Values with spaces
+        need double quotes (`issuer:"Let's Encrypt"`), though
+        issuer:/o:/ou:/st:/l:/cn: auto-extend over following bare words
+        that contain no `.` or `:`. `names:` swallows its remainder and
+        cannot be combined.
 
         **Pagination.** Row searches return at most `-limit` rows; when
         more exist the footer (`end` event / page footer) links
@@ -87,8 +121,10 @@ paths:
 
         `names:` queries are NOT paginated - the GROUP BY already
         materializes the full match set, so every distinct name is
-        streamed in one response (`afterd` is still honoured as a
-        manual `domain >` filter if passed).
+        streamed in one response, capped at 50000 displayed rows
+        (`afterd` remains honoured as a manual `domain >` filter and
+        is the resume cursor when the cap truncates - the `end`
+        object's `next_afterd` carries it).
 
         **Timing.** A server-side `-query-timeout` (default 285s) bounds
         each query; a proxy read timeout above that is required for slow
@@ -128,6 +164,35 @@ paths:
           required: false
           description: Displayed page number (footer/prev-stack bookkeeping only)
           schema: { type: integer, minimum: 1, default: 1 }
+        - name: dedup
+          in: query
+          required: false
+          description: >
+            `names:` only - fold results to registrable domains
+            (eTLD+1) via `GROUP BY root_domain`. Each row still carries
+            one `example` name from the newest cert in the group, so a
+            pattern match like `names:*bla*` remains explainable.
+            Accepted values: `1`, `true`, `on`.
+          schema: { type: string, enum: ["1", "true", "on"] }
+        - name: noexp
+          in: query
+          required: false
+          description: >
+            Hide expired certificates (`not_after >= now`), applied to
+            every row and `names:` aggregation. crt.sh's
+            `exclude=expired` is also accepted.
+            Accepted values: `1`, `true`, `on`.
+          schema: { type: string, enum: ["1", "true", "on"] }
+        - name: exclude
+          in: query
+          required: false
+          description: crt.sh-compatible filter - only `expired` is supported
+          schema: { type: string, enum: ["expired"] }
+        - name: output
+          in: query
+          required: false
+          description: "`json` forces the NDJSON stream regardless of Accept"
+          schema: { type: string, enum: ["json"] }
       responses:
         "200":
           description: |
@@ -172,6 +237,14 @@ paths:
                   loading widget + EventSource script). Other Accept
                   values return the same markup streamed inline with
                   `<tr>` rows appended as they are produced.
+            application/x-ndjson:
+              schema:
+                type: string
+                description: >
+                  One JSON object per line - `row`/`name` result objects,
+                  `status`/`hb` liveness lines, `error`, and a final `end`
+                  object with `count`, `truncated`, `next_after`,
+                  `next_afterd` cursor fields and `elapsed_ms`.
         "400":
           description: Never produced - bad input degrades to an empty result or error text
           content:
@@ -186,6 +259,8 @@ paths:
         fields, complete SAN list, serial, fingerprint, signature
         algorithm, AKI/SKI, AIA, key/extended key usage, basic
         constraints, certificate policies, SCT list, tld, root_domain,
+        issuer (issuer DN when recorded - empty for rows predating the
+        column),
         cert_link. Routed through certs_idx so the lookup is domain-PK
         seeks, not a wide-table scan.
       parameters:
@@ -203,6 +278,64 @@ paths:
           content:
             text/html:
               schema: { type: string }
+
+  /ca:
+    get:
+      tags: [search]
+      summary: CA issuers report (crt.sh ca-issuers analog)
+      description: >
+        Every issuer DN observed on leaf certs, sorted by leaf count,
+        joined with the fetched issuer-certificate directory
+        (`certstream.issuers`) for AKI and AIA caIssuers URL. Counts are
+        precomputed into `certstream.issuer_stats` - the endpoint itself
+        is a tiny-table join, not a live GROUP BY. Issuer names link
+        into `search?q=issuer:<cn>` and AKI cells into `search?q=aki:<hex>`.
+        `?output=json` or `Accept: application/json` returns the rows
+        as a JSON array.
+      parameters:
+        - name: output
+          in: query
+          required: false
+          description: "`json` returns a JSON array instead of HTML"
+          schema: { type: string, enum: ["json"] }
+      responses:
+        "200":
+          description: Issuer report - HTML table or JSON array
+          content:
+            text/html:
+              schema: { type: string }
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CaIssuer" }
+
+  /stats:
+    get:
+      tags: [search]
+      summary: Dataset summary
+      description: >
+        One-shot statistics built from cheap queries only: total cert
+        count, on-disk size and part count from `system.parts`, the
+        freshest cert_index from `certs_idx`, the newest row's insert
+        timestamp, an ingest-rate estimate derived from the wall-clock
+        span of the newest 5M cert_index values, and issuer coverage
+        totals from `certstream.issuer_stats` (refreshed by a manual
+        GROUP BY, not live). `?output=json` or a JSON Accept header
+        returns the object below.
+      parameters:
+        - name: output
+          in: query
+          required: false
+          description: "`json` returns JSON instead of HTML"
+          schema: { type: string, enum: ["json"] }
+      responses:
+        "200":
+          description: Dataset statistics - HTML table or JSON object
+          content:
+            text/html:
+              schema: { type: string }
+            application/json:
+              schema: { $ref: "#/components/schemas/Stats" }
 
   /openapi.yaml:
     get:
@@ -240,6 +373,32 @@ components:
         domain:    { type: string }
         cert_index: { type: integer, format: uint64, description: newest cert carrying the name }
         count:      { type: integer, format: uint64, description: SAN rows containing the name }
+        first_seen: { type: string, format: date-time, description: earliest insert carrying the name }
+        example:    { type: string, description: "dedup only: one folded name from the newest cert in the group (argMax(domain, cert_index)); empty when it equals domain" }
+    CaIssuer:
+      type: object
+      description: One row of the /ca report.
+      properties:
+        issuer:     { type: string, description: issuer DN `/C=../O=../CN=..` }
+        aki:        { type: string, description: "authority key id `keyid:aa:bb:..`, empty when the issuer cert was never fetched" }
+        aia_url:    { type: string, description: AIA caIssuers URL the issuer cert came from }
+        leafs:      { type: integer, format: uint64, description: certs carrying this issuer DN }
+        first_seen: { type: string, format: date-time }
+        last_seen:  { type: string, format: date-time }
+    Stats:
+      type: object
+      description: /stats response.
+      properties:
+        total_certs:         { type: integer, format: uint64 }
+        storage_bytes:       { type: integer, format: uint64 }
+        active_parts:        { type: integer, format: uint64 }
+        max_cert_index:      { type: integer, format: uint64 }
+        last_seen:           { type: string, format: date-time }
+        ingest_rows_per_min: { type: number, description: estimate from the newest 5M cert_index delta }
+        issuer_dns:          { type: integer, format: uint64, description: distinct issuer DNs recorded }
+        issued_leafs:        { type: integer, format: uint64, description: certs with a non-empty issuer DN }
+        issuer_coverage:     { type: number, description: "issued_leafs / total_certs * 100" }
+        top_issuers:         { type: array, items: { $ref: "#/components/schemas/CaIssuer" } }
     SSEEvents:
       type: object
       description: |

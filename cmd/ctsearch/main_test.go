@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDomScope(t *testing.T) {
 	w, args := domScope("github.com")
@@ -98,6 +101,188 @@ func TestParseQueryDomainKeyword(t *testing.T) {
 	}
 	if p.args[0] != "www.github.com" {
 		t.Fatalf("args = %v", p.args)
+	}
+}
+
+func TestNamesQueryPublicSuffixPrefilter(t *testing.T) {
+	// names:%.x.github.io - github.io is a public suffix, so the
+	// root_domain prefilter must be the eTLD+1 (x.github.io), not the
+	// last two labels (github.io can never be a root_domain).
+	p := parseQuery("names:%.x.github.io")
+	want := `root_domain = ? AND (domain = ? OR endsWith(domain, ?))`
+	if p.where != want {
+		t.Fatalf("where = %q", p.where)
+	}
+	if p.args[0] != "x.github.io" || p.args[1] != "x.github.io" || p.args[2] != ".x.github.io" {
+		t.Fatalf("args = %v", p.args)
+	}
+
+	// names:%.github.io - the suffix IS a public suffix: no eTLD+1
+	// exists, so no root_domain prefilter is possible (scan instead of
+	// the wrong empty result lastTwoLabels produced before).
+	p = parseQuery("names:%.github.io")
+	if want := `domain = ? OR endsWith(domain, ?)`; p.where != want {
+		t.Fatalf("where = %q, want %q", p.where, want)
+	}
+}
+
+func TestParseQueryIssuer(t *testing.T) {
+	p := parseQuery("issuer:Let's Encrypt")
+	if p.kind != "issuer" || len(p.args) != 1 || p.args[0] != "Let's Encrypt" {
+		t.Fatalf("issuer parse = %+v", p)
+	}
+	if !strings.Contains(p.where, "issuer") {
+		t.Fatalf("where = %q", p.where)
+	}
+}
+
+func TestNormKeyIDAndParse(t *testing.T) {
+	cases := map[string]string{
+		"90:77:92:35":       "keyid:90:77:92:35",
+		"keyid:90:77:92:35": "keyid:90:77:92:35",
+		"90779235":          "keyid:90:77:92:35",
+		"KEYID:90:77:92:35": "keyid:90:77:92:35",
+		"90-77-92-35":       "keyid:90:77:92:35",
+		"90 77 92 35":       "keyid:90:77:92:35",
+		"":                  "",
+		"zz":                "",
+		"907":               "", // odd hex count
+	}
+	for in, want := range cases {
+		if got := normKeyID(in); got != want {
+			t.Fatalf("normKeyID(%q) = %q, want %q", in, got, want)
+		}
+	}
+	p := parseQuery("aki:90779235")
+	if p.kind != "authority key id" || p.args[0] != "keyid:90:77:92:35" {
+		t.Fatalf("aki parse = %+v", p)
+	}
+	p = parseQuery("ski:keyid:90779235")
+	if p.kind != "subject key id" || p.args[0] != "keyid:90:77:92:35" {
+		t.Fatalf("ski parse = %+v", p)
+	}
+	if p := parseQuery("aki:not-hex-ok"); p.where != `1 = 0` {
+		t.Fatalf("invalid aki should match nothing, got %q", p.where)
+	}
+}
+
+func TestIssuerCN(t *testing.T) {
+	if got := issuerCN("/C=US/O=Let's Encrypt/CN=R11"); got != "R11" {
+		t.Fatalf("got %q", got)
+	}
+	if got := issuerCN("/C=US/OU=ca.example"); got != "OU=ca.example" {
+		t.Fatalf("no-CN fallback got %q", got)
+	}
+	if got := issuerCN(""); got != "" {
+		t.Fatalf("empty got %q", got)
+	}
+}
+
+func TestHlTermsAndText(t *testing.T) {
+	// wildcard fragments become highlight terms
+	p := parseQuery("*foo*bar*")
+	if terms := hlTerms(p); len(terms) != 2 || terms[0] != "foo" || terms[1] != "bar" {
+		t.Fatalf("terms = %v", terms)
+	}
+	// plain domain highlights itself
+	p = parseQuery("github.com")
+	if terms := hlTerms(p); len(terms) == 0 || terms[0] != "github.com" {
+		t.Fatalf("terms = %v", terms)
+	}
+	// fingerprint queries produce no name highlights
+	p = parseQuery("fp:abc")
+	if terms := hlTerms(p); len(terms) != 0 {
+		t.Fatalf("terms = %v", terms)
+	}
+	// escaping is kept, matches are case-insensitive and marked
+	out := string(hlText("x<FOO.bar", []string{"foo."}))
+	if out != "x&lt;<mark>FOO.</mark>bar" {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestParseQueryNewFilters(t *testing.T) {
+	cases := []struct {
+		q, kind, wantWhere string
+	}{
+		{"c:tw", "subject C", `upper(c) = ?`},
+		{"o:google", "subject O", `positionCaseInsensitive(o, ?) > 0`},
+		{"ou:pki", "subject OU", `positionCaseInsensitive(ou, ?) > 0`},
+		{"ca:", "CA certs", `basic_constraints = 'CA:TRUE'`},
+		{"ca:0", "not CA", `basic_constraints != 'CA:TRUE'`},
+		{"selfsigned:", "self-signed", `issuer != '' AND issuer = aggregated`},
+		{"wildcard:", "wildcard names", `domain LIKE '*%'`},
+		{"valid:", "currently valid", `not_before <= ? AND not_after >= ?`},
+	}
+	for _, c := range cases {
+		p := parseQuery(c.q)
+		if p.kind != c.kind || p.where != c.wantWhere {
+			t.Fatalf("%q: kind=%q where=%q", c.q, p.kind, p.where)
+		}
+	}
+}
+
+func TestParseQueryTimeSpec(t *testing.T) {
+	p := parseQuery("exp<30d")
+	if !strings.Contains(p.where, "not_after < ?") {
+		t.Fatalf("exp<30d where = %q", p.where)
+	}
+	p = parseQuery("nb>7d")
+	if !strings.Contains(p.where, "not_before > ?") {
+		t.Fatalf("nb>7d where = %q", p.where)
+	}
+	if op, ts, ok := timeSpec("<1735689600"); !ok || op != "<" || ts != 1735689600 {
+		t.Fatalf("epoch timespec = %q %d %v", op, ts, ok)
+	}
+	if _, _, ok := timeSpec("x30d"); ok {
+		t.Fatal("invalid timespec should fail")
+	}
+}
+
+func TestSplitTermsCompound(t *testing.T) {
+	cases := map[string][]string{
+		"a.com b.com":                  {"a.com", "b.com"},
+		`issuer:"Let's Encrypt" a.com`: {"issuer:Let's Encrypt", "a.com"},
+		"issuer:Let's Encrypt":         {"issuer:Let's Encrypt"},
+		"issuer:R11 github.com":        {"issuer:R11", "github.com"},
+		"o:Go Daddy a.com":             {"o:Go Daddy", "a.com"},
+	}
+	for in, want := range cases {
+		got := splitTerms(in)
+		if len(got) != len(want) {
+			t.Fatalf("%q -> %v, want %v", in, got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%q -> %v, want %v", in, got, want)
+			}
+		}
+	}
+}
+
+func TestParseQueryCompound(t *testing.T) {
+	// domain + non-domain: dom index path survives, phase-2 is OR-domain AND-other
+	p := parseQuery("github.com issuer:encrypt")
+	if p.domwhere == "" {
+		t.Fatal("compound lost domwhere")
+	}
+	if !strings.Contains(p.where, "OR") || !strings.Contains(p.where, "issuer") {
+		t.Fatalf("compound where = %q", p.where)
+	}
+	// two domains: phase-1 intersects cert_index sets on certs_dom
+	p = parseQuery("a.com b.com")
+	if !strings.Contains(p.domwhere, "cert_index IN (SELECT") {
+		t.Fatalf("multi-domain domwhere = %q", p.domwhere)
+	}
+	// selective term makes compound single-phase
+	p = parseQuery("a.com fp:abc123")
+	if !p.single {
+		t.Fatal("fp: term should make compound single-phase")
+	}
+	// names: swallows its whole remainder before term splitting
+	p = parseQuery("names:a.com")
+	if !p.names {
+		t.Fatal("names: should still parse as names query")
 	}
 }
 
