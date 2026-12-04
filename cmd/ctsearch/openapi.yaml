@@ -85,6 +85,8 @@ paths:
         | `domain:x` | literal `root_domain` field match (eTLD+1) | `certs_dom` when x is a valid eTLD+1, else `i_rd` bloom fallback |
         | `names:<filter>` | distinct names + latest cert_index + row count | `GROUP BY domain` on certs |
         | `names:<filter>` + `dedup=1` | folded to registrable domains (eTLD+1) | `GROUP BY root_domain` on certs |
+        | `hosts:<domain>` | per-hostname zone inventory: distinct-cert count, first/last seen, last expiry | `dom_stats` aggregate (post-backfill) or live `GROUP BY domain` fallback - same semantics both paths |
+        | `hosts:%.<domain>` | subdomain inventory, apex excluded | as above |
         | `fp:<hex>`, `fingerprint:<hex>`, bare 64-hex | SHA-256 fingerprint | `i_fp` bloom - slow |
         | `serial:<n>` | serial number | `i_sn` bloom - slow |
         | `cn:<name>` | subject CN exact | `i_cn` bloom - slow |
@@ -111,13 +113,39 @@ paths:
         that contain no `.` or `:`. `names:` swallows its remainder and
         cannot be combined.
 
+        **Wildcard-parent fallback.** A syntactically valid bare-hostname
+        query (`x.example.com` - no operators, wildcards or compounds)
+        whose first page is successful but empty falls back to the exact
+        one-level wildcard parent (`*.example.com`): TLS wildcards cover
+        exactly one label. The parent is validated against the public
+        suffix list incl. the private section, so `x.github.io` never
+        infers `*.github.io`. Fallback rows are annotated (notice row in
+        HTML/SSE, `wildcard_match` in the NDJSON end object) and paginate
+        through the `wc` continuation parameter. This is a stored-name
+        fallback - not proof of certificate validity, trust, or hostname
+        verification.
+
         **Pagination.** Row searches return at most `-limit` rows; when
         more exist the footer (`end` event / page footer) links
         `after=<cert_index>` and `afterd=<domain>` cursor params plus
         `page=<n+1>`. `after` is a cert_index lower bound; `afterd` is
         the domain cursor (also a row-level tiebreak for single-phase
         queries). Cursors are forward-only - the UI keeps a
-        page->cursor stack for "prev".
+        page->cursor stack for "prev". Pagination is NOT a snapshot:
+        rows inserted between page fetches can shift page contents.
+        Since ingestion is roughly cert_index-monotonic, new rows mostly
+        sort after the cursor and simply appear on later pages; rows
+        are never skipped because the cursor is row-exact
+        (`(cert_index, domain)` tuple for single-phase scans, distinct
+        cert_index windows for two-phase index scans).
+
+        `hosts:` queries ARE paginated with the `afterd` domain cursor
+        translated into the reverse-domain (`domain_rev`) ordering both
+        implementations share - pages are `-limit` rows, ordered by
+        reversed name so sibling subdomains group adjacently. Pagination
+        is not a snapshot: concurrent inserts can shift contents between
+        pages. `dedup` and `noexp` are rejected for `hosts:` - the
+        precomputed aggregate cannot honor them.
 
         `names:` queries are NOT paginated - the GROUP BY already
         materializes the full match set, so every distinct name is
@@ -308,6 +336,40 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/CaIssuer" }
+
+  /logs:
+    get:
+      tags: [ui]
+      summary: Per-log CT ingestion coverage
+      description: |
+        Operational status page: for every CT log in certstream-server's
+        recovery file, the ingestion position vs the log's live tree size
+        (probed via RFC6962 `get-sth` or static-CT `checkpoint`, cached
+        5min, concurrency-limited, failures tolerated per-log).
+
+        Columns: log, position, tree size, lag (tree_size - position),
+        coverage %. Sorted by lag descending - ingestion stalls surface
+        at top. Auto-refreshes every 60s. `?output=json` returns the
+        rows as a JSON array. A missing/unreadable ct_index file renders
+        a no-data page (positions come from `-ct-index-file`, default
+        `/var/lib/certstream/ct_index.json`).
+      responses:
+        "200":
+          description: HTML page or JSON array
+          content:
+            text/html:
+              schema: { type: string }
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    url:       { type: string }
+                    position:  { type: integer, format: uint64 }
+                    tree_size: { type: integer, format: uint64 }
+                    lag:       { type: integer }
+                    coverage:  { type: string }
 
   /stats:
     get:

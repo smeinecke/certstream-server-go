@@ -297,3 +297,119 @@ func TestParseQuerySuffixCoversApex(t *testing.T) {
 		t.Fatal("suffix query has no domwhere")
 	}
 }
+
+func TestParseQueryHosts(t *testing.T) {
+	cases := []struct {
+		q        string
+		wantHost bool
+		dom      string
+		subsOnly bool
+		wantErr  bool
+	}{
+		{"hosts:example.com", true, "example.com", false, false},
+		{"hosts:%.example.com", true, "example.com", true, false},
+		{"hosts:*.example.com", true, "example.com", true, false},
+		{"hosts:EXAMPLE.com", true, "example.com", false, false},
+		{"hosts:", true, "", false, true},
+		{"hosts:com", true, "", false, true},      // no dot
+		{"hosts:x*.com", true, "", false, true},   // mid-label wildcard
+		{"hosts:-bad.com", true, "", false, true}, // leading hyphen
+		{"hosts:bad-.com", true, "", false, true}, // trailing hyphen
+		{"hosts:a b.com", true, "", false, true},  // space
+		{"example.com", false, "", false, false},  // not a hosts query
+	}
+	for _, c := range cases {
+		p := parseQuery(c.q)
+		if p.hosts != c.wantHost {
+			t.Fatalf("%q: hosts=%v want %v", c.q, p.hosts, c.wantHost)
+		}
+		if !c.wantHost {
+			continue
+		}
+		if c.wantErr {
+			if p.hostDom != "" {
+				t.Fatalf("%q: hostDom %q set on error path", c.q, p.hostDom)
+			}
+			continue
+		}
+		if p.hostDom != c.dom || p.hostSubsOnly != c.subsOnly {
+			t.Fatalf("%q: got dom=%q subsOnly=%v want %q/%v", c.q, p.hostDom, p.hostSubsOnly, c.dom, c.subsOnly)
+		}
+	}
+}
+
+func TestValidDomainLabels(t *testing.T) {
+	if validDomainLabels("") || validDomainLabels("-x.com") || validDomainLabels("x-.com") ||
+		validDomainLabels("x..com") || validDomainLabels("x_y.com") || validDomainLabels("X.com") {
+		t.Fatal("invalid labels accepted")
+	}
+	if !validDomainLabels("example.com") || !validDomainLabels("xn--nxasmq6b.example.com") || !validDomainLabels("x-y.example.co.uk") {
+		t.Fatal("valid labels rejected")
+	}
+}
+
+func TestWildcardParent(t *testing.T) {
+	cases := map[string]string{
+		"x.example.com":    "*.example.com",
+		"a.b.example.com":  "*.b.example.com",
+		"x.github.io":      "", // parent is a private public suffix
+		"x.co.uk":          "", // parent is a public suffix
+		"x.example.co.uk":  "*.example.co.uk",
+		"example.com":      "", // parent would be a bare TLD
+		"com":              "", // no dot
+		"-bad.example.com": "", // invalid labels
+		"x..example.com":   "", // empty label
+		"*.example.com":    "", // wildcard input itself is invalid LDH
+	}
+	for in, want := range cases {
+		if got := wildcardParent(in); got != want {
+			t.Fatalf("wildcardParent(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestHeadFootTemplatesExecuteWithBothStructs(t *testing.T) {
+	// regression: headTpl references fields across both data structs -
+	// a missing field silently truncates output mid-<script>, hiding all
+	// page content inside the unclosed tag.
+	var b strings.Builder
+	if err := headTpl.Execute(&b, formData{}); err != nil {
+		t.Fatalf("headTpl formData: %v", err)
+	}
+	if !strings.Contains(b.String(), "</script>") {
+		t.Fatal("headTpl formData output lacks </script> - truncated")
+	}
+	if strings.Contains(b.String(), "q'|'") {
+		t.Fatal("headTpl JS has broken concatenation q'|' - syntax error")
+	}
+	b.Reset()
+	if err := headTpl.Execute(&b, formData{Query: "x", Base: "/ct/", Dedup: "1", Noexp: true, Wc: "*.x.com"}); err != nil {
+		t.Fatalf("headTpl full formData: %v", err)
+	}
+	b.Reset()
+	if err := footTpl.Execute(&b, footData{}); err != nil {
+		t.Fatalf("footTpl zero footData: %v", err)
+	}
+	if !strings.Contains(b.String(), "</p>") {
+		t.Fatal("footTpl output truncated")
+	}
+}
+
+func TestCoveredUnion(t *testing.T) {
+	// monitor [0,100) + crawler [50,200) union = 200; clamped to tree
+	if got := coveredUnion([][2]int64{{50, 200}}, 100, 300); got != 200 {
+		t.Fatalf("overlap union: got %d want 200", got)
+	}
+	// disjoint crawler range beyond monitor
+	if got := coveredUnion([][2]int64{{150, 200}}, 100, 300); got != 150 {
+		t.Fatalf("disjoint: got %d want 150", got)
+	}
+	// clamped at tree
+	if got := coveredUnion([][2]int64{{0, 500}}, 100, 300); got != 300 {
+		t.Fatalf("clamp: got %d want 300", got)
+	}
+	// no crawler: monitor only
+	if got := coveredUnion(nil, 100, 300); got != 100 {
+		t.Fatalf("monitor-only: got %d want 100", got)
+	}
+}
