@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -407,6 +409,8 @@ var (
 	flagTmpIPConf   = flag.String("tmpip-conf", "/etc/tmpiprest.conf", "tmpiprest config path (used with -tmpip)")
 	flagSrc6PerReq  = flag.Bool("src6-per-request", false, "New source IP per request instead of per connection (slower: TLS per request)")
 	flagProxy       = flag.String("proxy", "", "HTTP CONNECT proxy for CT fetches, e.g. http://127.0.0.1:1080 - run tmpipproxy on the tunnel host to rotate source IPv6 there")
+	flagDialIPs     = flag.String("dial-ips", "", "Comma-separated IPs dialed instead of DNS for the log host (CDN edge spreading) - one random IP per request")
+	flagV4          = flag.Bool("v4", false, "Force IPv4 when dialing the log host (keeps bulk fetches off slow IPv6 tunnels)")
 	flagVerify      = flag.Bool("verify", false, "Differential-test fastRow against the full parser per entry; log mismatches")
 	flagProgress    = flag.Duration("progress-every", 30*time.Second, "Progress log interval")
 	flagCHDSN       = flag.String("clickhouse-dsn", "", "ClickHouse host:port, e.g. '127.0.0.1:9000'")
@@ -466,6 +470,109 @@ func fetchWithRetry(ctx context.Context, jsonClient *client.LogClient, limiter *
 // bounds concurrent ClickHouse batches - group completions arrive in waves and
 // an unbounded burst exhausts the driver conn pool (acquire conn timeout)
 var insertSem = make(chan struct{}, 24)
+
+// dedupKey collapses precert/leaf pairs and multi-log copies of the same
+// cert: serial_number is unique per issuing key (authority_key_identifier),
+// and issuer guards CAs that log entries without AKI data. The digest must
+// match ClickHouse's MD5() output - that is what the seen_certs seed used.
+func dedupKey(r *CertificateRow) string {
+	sum := md5.Sum([]byte(r.SerialNumber + "|" + r.AuthorityKeyIdentifier + "|" + r.Issuer))
+	return hex.EncodeToString(sum[:])
+}
+
+// dedupChunk bounds each h IN (...) lookup - each unhex('<64 hex>') literal
+// is ~74 bytes, so 3000 keys (~220KiB) stays under ClickHouse's default
+// max_query_size (256KiB).
+const dedupChunk = 3000
+
+// filterSeen drops rows whose dedup key is already in certstream.seen_certs
+// and returns the surviving rows plus their dedup keys. On lookup failure it
+// warns and passes everything through - a rare dupe beats a dropped cert.
+// When chConn is nil (dry runs) it is a no-op.
+func filterSeen(ctx context.Context, chConn clickhouse.Conn, db string, rows []CertificateRow) ([]CertificateRow, []string) {
+	if chConn == nil || len(rows) == 0 {
+		return rows, nil
+	}
+	// local dedup first: the same cert lands in several logs within
+	// seconds, so copies frequently share one batch.
+	local := map[string]bool{}
+	keys := make([]string, 0, len(rows))
+	uniq := rows[:0]
+	for i := range rows {
+		k := dedupKey(&rows[i])
+		if local[k] {
+			continue
+		}
+		local[k] = true
+		uniq = append(uniq, rows[i])
+		keys = append(keys, k)
+	}
+	known := map[string]bool{}
+	lookupFailed := false
+	for start := 0; start < len(keys); start += dedupChunk {
+		end := start + dedupChunk
+		if end > len(keys) {
+			end = len(keys)
+		}
+		var sb strings.Builder
+		for _, k := range keys[start:end] {
+			sb.WriteString("unhex('")
+			sb.WriteString(k)
+			sb.WriteString("'),")
+		}
+		in := strings.TrimSuffix(sb.String(), ",")
+		q := fmt.Sprintf("SELECT lower(hex(h)) FROM %s.seen_certs WHERE h IN (%s)", db, in)
+		rrows, err := chConn.Query(ctx, q)
+		if err != nil {
+			log.Printf("seen_certs lookup failed, inserting unfiltered: %v", err)
+			lookupFailed = true
+			break
+		}
+		for rrows.Next() {
+			var h string
+			if rrows.Scan(&h) == nil {
+				known[h] = true
+			}
+		}
+		rrows.Close()
+	}
+	if lookupFailed {
+		// still locally deduped - all keys are fresh so they get recorded
+		return uniq, keys
+	}
+	var out []CertificateRow
+	fresh := keys[:0]
+	for i := range uniq {
+		if known[keys[i]] {
+			continue
+		}
+		out = append(out, uniq[i])
+		fresh = append(fresh, keys[i])
+	}
+	return out, fresh
+}
+
+// recordSeen inserts dedup keys of freshly stored rows so later copies from
+// other logs are skipped. Failures only risk a stray duplicate later.
+func recordSeen(ctx context.Context, chConn clickhouse.Conn, db string, keys []string) {
+	for start := 0; start < len(keys); start += dedupChunk {
+		end := start + dedupChunk
+		if end > len(keys) {
+			end = len(keys)
+		}
+		var sb strings.Builder
+		for _, k := range keys[start:end] {
+			sb.WriteString("unhex('")
+			sb.WriteString(k)
+			sb.WriteString("'),")
+		}
+		in := strings.TrimSuffix(sb.String(), ",")
+		q := fmt.Sprintf("INSERT INTO %s.seen_certs SELECT arrayJoin([%s])", db, in)
+		if err := chConn.Exec(ctx, q); err != nil {
+			log.Printf("seen_certs insert failed: %v", err)
+		}
+	}
+}
 
 func insertWithRetry(ctx context.Context, chConn clickhouse.Conn, db, table string, rows []CertificateRow, st *stats, group interval) error {
 	select {
@@ -757,6 +864,12 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 
 	// single insert per group - atomic, so the group is all-or-nothing
 	if len(rows) > 0 && chConn != nil {
+		rows, freshKeys := filterSeen(ctx, chConn, *flagCHDB, rows)
+		if len(rows) == 0 {
+			res.lines = lines
+			res.done = []interval{g}
+			return res
+		}
 		if err := insertWithRetry(ctx, chConn, *flagCHDB, *flagCHTable, rows, st, g); err != nil {
 			if ctx.Err() != nil {
 				res.aborted = true
@@ -771,6 +884,7 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 		}
 		res.inserted = len(rows)
 		st.inserted.Add(int64(len(rows)))
+		recordSeen(ctx, chConn, *flagCHDB, freshKeys)
 	}
 	res.lines = lines
 	// done = group minus failed sub-ranges
@@ -811,6 +925,9 @@ func main() {
 	if *flagTmpIP && *flagSrc6 != "" {
 		log.Fatalln("use either -tmpip or -src6, not both")
 	}
+	if *flagDialIPs != "" && (*flagProxy != "" || *flagTmpIP || *flagSrc6 != "") {
+		log.Fatalln("-dial-ips cannot be combined with -proxy, -tmpip or -src6")
+	}
 	var pools []*net.IPNet
 	if *flagTmpIP {
 		var perr error
@@ -828,10 +945,10 @@ func main() {
 	if err := tmpip.CheckPools(pools); err != nil {
 		log.Fatalln(err)
 	}
-	if len(pools) > 0 || *flagProxy != "" {
+	if len(pools) > 0 || *flagProxy != "" || *flagDialIPs != "" || *flagV4 {
 		// Through a CONNECT proxy the upstream source IP is pinned per tunnel;
 		// reusing conns lets rate-limits stick - always dial fresh tunnels.
-		disableKeepAlive := *flagSrc6PerReq || *flagProxy != ""
+		disableKeepAlive := *flagSrc6PerReq || *flagProxy != "" || *flagDialIPs != ""
 		tr := &http.Transport{
 			DisableKeepAlives:     disableKeepAlive,
 			IdleConnTimeout:       10 * time.Second,
@@ -857,6 +974,43 @@ func main() {
 				}
 			}
 			log.Printf("fetching via CONNECT proxy %s (fresh tunnel per request)", *flagProxy)
+		}
+		if *flagDialIPs != "" {
+			var edgeIPs []string
+			for _, p := range strings.Split(*flagDialIPs, ",") {
+				ip := strings.TrimSpace(p)
+				if ip == "" {
+					continue
+				}
+				if net.ParseIP(ip) == nil {
+					log.Fatalf("invalid -dial-ips entry %q", ip)
+				}
+				edgeIPs = append(edgeIPs, ip)
+			}
+			if len(edgeIPs) == 0 {
+				log.Fatalln("-dial-ips: no usable IPs")
+			}
+			lu, lerr := url.Parse(ctLog)
+			if lerr != nil {
+				log.Fatalf("cannot parse -log %q: %v", ctLog, lerr)
+			}
+			logHost := lu.Hostname()
+			base := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err == nil && host == logHost {
+					addr = net.JoinHostPort(edgeIPs[rand.Intn(len(edgeIPs))], port)
+				}
+				return base.DialContext(ctx, network, addr)
+			}
+			log.Printf("dialing %s across %d pinned IPs (fresh edge per request)", logHost, len(edgeIPs))
+		}
+		if *flagV4 && *flagDialIPs == "" {
+			base := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return base.DialContext(ctx, "tcp4", addr)
+			}
+			log.Printf("forcing IPv4 for log host dials")
 		}
 		if len(pools) > 0 {
 			tr.DialContext = tmpip.RotatingDialContext(pools)

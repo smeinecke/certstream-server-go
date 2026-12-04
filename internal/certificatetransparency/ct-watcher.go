@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -588,6 +589,10 @@ func certHandler(entryChan chan models.Entry) {
 // MaxIdleConns is raised to accommodate all workers sharing the pool
 // (~50 logs x up to 10 idle conns per host).
 var sharedTransport = &http.Transport{
+	DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+		// tcp4 keeps bulk CT fetches off slow IPv6 tunnels
+		return (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp4", addr)
+	},
 	TLSHandshakeTimeout:   30 * time.Second,
 	ResponseHeaderTimeout: 30 * time.Second,
 	MaxIdleConnsPerHost:   10,
