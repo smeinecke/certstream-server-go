@@ -99,7 +99,7 @@ paths:
         | `o:/ou:/st:/l:<text>` | subject DN component, case-insensitive substring | column scan |
         | `ca:` / `ca:0` | CA certs only / leaf-only | `basic_constraints` scan |
         | `selfsigned:` | issuer DN = subject DN (`issuer = aggregated`) | column scan |
-        | `wildcard:` | SAN names starting with `*` | `domain` scan (narrow via `certs_idx`) |
+        | `wildcard:` | filter: the SAN entry is itself a wildcard name (`*.x`) - not a scope; zone it as a separate term (`example.com wildcard:`); takes no value | `domain` scan (narrow via `certs_idx`) |
         | `valid:` | `not_before <= now <= not_after` (unlike `noexp` also drops not-yet-valid) | column scan |
         | `exp<|><n><d|h|w>` / `nb<|><n><d|h|w>` | validity window - `exp<30d` expires within 30 days, `nb<7d` issued within 7 days; bare int = epoch | `not_after`/`not_before` scan |
 

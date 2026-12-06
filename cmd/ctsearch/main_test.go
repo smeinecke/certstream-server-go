@@ -220,6 +220,16 @@ func TestParseQueryNewFilters(t *testing.T) {
 			t.Fatalf("%q: kind=%q where=%q", c.q, p.kind, p.where)
 		}
 	}
+
+	// valueless operators must reject trailing values rather than silently
+	// dropping them and running unscoped (corpus-wide) - before the fix
+	// wildcard:example.com parsed exactly like bare wildcard:
+	for _, q := range []string{"wildcard:example.com", "selfsigned:x", "valid:7d"} {
+		p := parseQuery(q)
+		if p.where != `1 = 0` {
+			t.Fatalf("%q: expected rejection no-op, got where=%q kind=%q", q, p.where, p.kind)
+		}
+	}
 }
 
 func TestParseQueryTimeSpec(t *testing.T) {
@@ -310,12 +320,13 @@ func TestParseQueryHosts(t *testing.T) {
 		{"hosts:%.example.com", true, "example.com", true, false},
 		{"hosts:*.example.com", true, "example.com", true, false},
 		{"hosts:EXAMPLE.com", true, "example.com", false, false},
-		{"hosts:", true, "", false, true},
-		{"hosts:com", true, "", false, true},      // no dot
-		{"hosts:x*.com", true, "", false, true},   // mid-label wildcard
-		{"hosts:-bad.com", true, "", false, true}, // leading hyphen
-		{"hosts:bad-.com", true, "", false, true}, // trailing hyphen
-		{"hosts:a b.com", true, "", false, true},  // space
+		{"hosts:", false, "", false, true},
+		{"hosts:com", false, "", false, true},      // no dot
+		{"hosts:x*.com", false, "", false, true},   // mid-label wildcard
+		{"hosts:ntldstats.*", false, "", false, true}, // cross-tld wildcard regression
+		{"hosts:-bad.com", false, "", false, true}, // leading hyphen
+		{"hosts:bad-.com", false, "", false, true}, // trailing hyphen
+		{"hosts:a b.com", false, "", false, true},  // space
 		{"example.com", false, "", false, false},  // not a hosts query
 	}
 	for _, c := range cases {
@@ -329,6 +340,9 @@ func TestParseQueryHosts(t *testing.T) {
 		if c.wantErr {
 			if p.hostDom != "" {
 				t.Fatalf("%q: hostDom %q set on error path", c.q, p.hostDom)
+			}
+			if p.hosts {
+				t.Fatalf("%q: error path must not enter hosts execution", c.q)
 			}
 			continue
 		}

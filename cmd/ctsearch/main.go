@@ -70,6 +70,7 @@ type formData struct {
 	Query, Base string
 	Dedup       string
 	Noexp       bool
+	Watch       bool
 	// Wc only carries a value on wildcard-fallback result pages; empty on
 	// plain pages - headTpl's cursor JS must tolerate both structs.
 	Wc string
@@ -358,21 +359,29 @@ func parseQuery(q string) parsed {
 			return parsed{where: `basic_constraints != 'CA:TRUE'`, kind: "not CA"}
 		}
 		return parsed{where: `basic_constraints = 'CA:TRUE'`, kind: "CA certs"}
-	case strings.HasPrefix(low, "selfsigned:"), low == "selfsigned":
+	case low == "selfsigned", low == "selfsigned:":
 		// aggregated holds the subject DN in the same /C=../O=../CN=..
 		// slash form as issuer - equality means the cert signed itself.
 		// issuer='' means unknown, so it is excluded explicitly.
 		return parsed{where: `issuer != '' AND issuer = aggregated`, kind: "self-signed"}
-	case strings.HasPrefix(low, "wildcard:"), low == "wildcard":
+	case strings.HasPrefix(low, "selfsigned:"):
+		return parsed{where: `1 = 0`, kind: "selfsigned: takes no value - it already means issuer = subject", single: true}
+	case low == "wildcard", low == "wildcard:":
 		// SAN names literally starting with '*' - LIKE '*' is a literal
 		// char in ClickHouse patterns, only %/_ are wildcards. p1where
 		// lets the same predicate scan the narrow certs_idx table.
 		return parsed{where: `domain LIKE '*%'`, kind: "wildcard names", p1where: `domain LIKE '*%'`}
-	case strings.HasPrefix(low, "valid:"), low == "valid":
+	case strings.HasPrefix(low, "wildcard:"):
+		// a trailing value is never honored - without this rejection it was
+		// silently dropped and the query ran corpus-wide instead
+		return parsed{where: `1 = 0`, kind: "wildcard: takes no value - zone-scope it as a separate term: example.com wildcard:", single: true}
+	case low == "valid", low == "valid:":
 		// valid right now: not_before <= t <= not_after. Unlike noexp this
 		// also drops certs not yet valid.
 		now := uint64(time.Now().Unix())
 		return parsed{where: `not_before <= ? AND not_after >= ?`, args: []any{now, now}, kind: "currently valid"}
+	case strings.HasPrefix(low, "valid:"):
+		return parsed{where: `1 = 0`, kind: "valid: takes no value - use exp<nd / nb>nd for windowed validity", single: true}
 	case strings.HasPrefix(low, "exp<"), strings.HasPrefix(low, "exp>"),
 		strings.HasPrefix(low, "nb<"), strings.HasPrefix(low, "nb>"):
 		// validity-window filters. exp<n>d = expires within n days,
@@ -691,7 +700,10 @@ func namesQuery(sub string) parsed {
 func hostsQuery(sub string) parsed {
 	s := strings.ToLower(strings.TrimSpace(sub))
 	err := func(msg string) parsed {
-		return parsed{where: `1 = 0`, kind: "hosts: " + msg, single: true, hosts: true}
+		// hosts stays false: the hosts execution path rebuilds its predicate from
+		// hostDom rather than using where, so an error must not enter it - the
+		// regular pipeline runs this as a 1=0 no-op and shows the message instead.
+		return parsed{where: `1 = 0`, kind: "hosts: " + msg, single: true}
 	}
 	if s == "" {
 		return err("empty scope - usage: hosts:example.com or hosts:%.example.com")
@@ -875,7 +887,7 @@ padding:1em 1.4em;max-height:80vh;overflow-y:auto;box-shadow:0 4px 18px #0005}
 <tr><td><code>c: / o: / ou: / st: / l:</code></td><td>subject DN fields (c exact, rest substring)</td></tr>
 <tr><td><code>ca:</code></td><td>CA certs only (<code>ca:0</code> = leaf only)</td></tr>
 <tr><td><code>selfsigned:</code></td><td>issuer = subject</td></tr>
-<tr><td><code>wildcard:</code></td><td>*.names only</td></tr>
+<tr><td><code>wildcard:</code></td><td>SAN is itself a wildcard name (<code>*.x</code>) - filter, not a scope; combine <code>example.com wildcard:</code></td></tr>
 <tr><td><code>valid:</code></td><td>not_before &le; now &le; not_after</td></tr>
 <tr><td><code>exp&lt;30d / exp&gt;90d</code></td><td>expiry window (d/h/w or epoch)</td></tr>
 <tr><td><code>nb&lt;7d / nb&gt;30d</code></td><td>not_before window, same units</td></tr>
@@ -893,6 +905,7 @@ params: <code>output=json</code> NDJSON &middot; <code>limit=n</code> &middot;
 <input type="text" name="q" value="{{.Query}}" autofocus placeholder="example.com | %.example.com | issuer: | eku: | aki: | exp<30d ...">
 <input type="submit" value="Search">
 <label title="row searches: collapse precert/leaf pairs &#10;names: fold to registrable domains"><input type="checkbox" name="dedup" value="1"{{if .Dedup}} checked{{end}}> dedup</label>
+<label title="keep the stream open and append new matches as they are ingested (SSE only)"><input type="checkbox" name="watch" value="1"{{if .Watch}} checked{{end}}> watch</label>
 <label title="hide expired certificates"><input type="checkbox" name="noexp" value="1"{{if .Noexp}} checked{{end}}> hide expired</label>
 <a href="#help" onclick="location.hash='help';return false" title="query syntax">[?]</a>
 </form>
@@ -923,7 +936,18 @@ else{history.back();return false}
 }
 location.href=v;
 return false}
-</script>`))
+</script><script>
+document.addEventListener('keydown',function(e){
+if(e.key=='/'&&!/input|textarea/i.test(document.activeElement.tagName)){
+e.preventDefault();var q=document.querySelector('input[type=text]');if(q)q.focus()}});
+</script>
+<p class="hint">try:
+<a href="search?q=example.com">example.com</a> &middot;
+<a href="search?q=%25.example.com">%.example.com</a> &middot;
+<a href="search?q=hosts%3Aexample.com">hosts:example.com</a> &middot;
+<a href="search?q=issuer%3Aencrypt+exp%3C30d">issuer:encrypt exp&lt;30d</a> &middot;
+<a href="search?q=wildcard%3A">wildcard:</a>
+</p>`))
 
 // issuerCN shortens an issuer DN for table display: the CN= component
 // if present, else the last non-empty DN component.
@@ -971,7 +995,7 @@ type nameRow struct {
 
 var nameRowTpl = template.Must(template.New("nrow").Funcs(
 	template.FuncMap{"hl": hlText, "ts": tsFormat}).Parse(`<tr>
-<td>{{hl .Domain .Hl}}{{if .Example}} <span class="hint">(e.g. {{hl .Example .Hl}})</span>{{end}}</td>
+<td><a href="search?q={{.Domain}}">{{hl .Domain .Hl}}</a>{{if .Example}} <span class="hint">(e.g. {{hl .Example .Hl}})</span>{{end}}</td>
 <td class="idx"><a href="cert/{{.Index}}">{{.Index}}</a></td>
 <td>{{.Count}}</td>
 <td class="hint">{{.FirstSeen.Format "2006-01-02"}}</td>
@@ -1023,6 +1047,30 @@ pre{white-space:pre-wrap;word-break:break-all;margin:0}
 <tr><th>cert_link</th><td><a href="{{.CertLink}}">{{.CertLink}}</a></td></tr>
 <tr><th>issuer</th><td>{{if .Issuer}}{{.Issuer}}{{else}}<span class="hint">not recorded (pre-column row)</span>{{end}}</td></tr>
 </table></div>
+<div id="enrich"><p class="hint">fetching full certificate from the log&hellip;</p></div>
+<script>
+(function(){
+var u=new URL(location),m=u.pathname.match(/\/cert\/(\d+)/);
+if(!m)return;
+fetch('certentry?idx='+m[1]).then(function(r){return r.json()}).then(function(d){
+var e=document.getElementById('enrich');
+if(d.error){e.innerHTML='<p class="hint">log enrichment unavailable: '+esc(d.error)+'</p>';return}
+var h='<h4>from log entry</h4><div class="tw"><table>';
+if(d.sha256)h+='<tr><th>sha256 (der)</th><td>'+esc(d.sha256)+'</td></tr>';
+if(d.issuer_dn)h+='<tr><th>issuer dn</th><td>'+esc(d.issuer_dn)+'</td></tr>';
+if(d.subject_dn)h+='<tr><th>subject dn</th><td>'+esc(d.subject_dn)+'</td></tr>';
+if(d.signature_algorithm)h+='<tr><th>signature</th><td>'+esc(d.signature_algorithm)+'</td></tr>';
+if(d.public_key)h+='<tr><th>public key</th><td>'+esc(d.public_key)+'</td></tr>';
+if(d.chain_length)h+='<tr><th>chain length</th><td>'+d.chain_length+'</td></tr>';
+if(d.ips&&d.ips.length)h+='<tr><th>ip sans</th><td>'+esc(d.ips.join(', '))+'</td></tr>';
+if(d.emails&&d.emails.length)h+='<tr><th>email sans</th><td>'+esc(d.emails.join(', '))+'</td></tr>';
+if(d.source_url)h+='<tr><th>log entry</th><td><a href="'+esc(d.source_url)+'">'+esc(d.source_url)+'</a></td></tr>';
+h+='</table></div>';
+e.innerHTML=h;
+}).catch(function(){var e=document.getElementById('enrich');if(e)e.innerHTML=''});
+function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML}
+})();
+</script>
 {{end}}
 </body></html>`))
 
@@ -1191,6 +1239,12 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 	}
 
 	if pq.hosts {
+		if pq.hostDom == "" {
+			// unreachable through hostsQuery (errors arrive with hosts=false)
+			// but an empty scope here degenerates to endsWith(domain, '.')
+			qErr = "hosts: invalid scope - plain domain or %.domain form only"
+			return
+		}
 		// hosts: inventory - dom_stats when the backfill readiness marker
 		// exists, live GROUP BY over certs otherwise. Both paths share the
 		// same scope, ordering (domain_rev), page boundaries and output shape.
@@ -1691,7 +1745,7 @@ type footData struct {
 func searchShell(w http.ResponseWriter, r *http.Request) {
 	q, _, _, _, _, pq, dedup, noexp := searchArgs(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	headTpl.Execute(w, formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp})
+	headTpl.Execute(w, formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp, Watch: r.URL.Query().Get("watch") == "1"})
 	if q == "" {
 		io.WriteString(w, "</body></html>")
 		return
@@ -1760,8 +1814,28 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 	defer hb.Stop()
 
 	start := time.Now()
+	watch := r.URL.Query().Get("watch") == "1" && !pq.names && !pq.hosts
+	watchBounded := pq.domwhere != "" || pq.p1where != "" || pq.single
+	if watch && !watchBounded {
+		// polls bypass the aux index paths (they lack a timestamp column until
+		// the cutover schema fix), so an unscoped watch would wide-scan the
+		// full table every cycle. Domain-scoped watches are bloom-bounded.
+		sse.send("status", "watch unavailable for unscoped queries (full-scan cost) - use a domain-scoped query")
+		watch = false
+	}
+	var lastSeen time.Time
+	var maxIdx uint64
+	onRow := func(rw row) {
+		if rw.Seen.After(lastSeen) {
+			lastSeen = rw.Seen
+		}
+		if rw.Index > maxIdx {
+			maxIdx = rw.Index
+		}
+		sse.send("row", tplStr(rowTpl, rw))
+	}
 	qErr, count, haveNext, lastIdx, lastDom, wcMatch := runSearch(qctx, pq, after, afterd, wc, dedup, noexp,
-		func(rw row) { sse.send("row", tplStr(rowTpl, rw)) },
+		onRow,
 		func(nr nameRow) { sse.send("row", tplStr(nameRowTpl, nr)) },
 		func(s string) { sse.send("status", s) },
 		func(n string) {
@@ -1771,10 +1845,69 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 		sse.send("err", qErr)
 		return
 	}
-	sse.send("end", tplStr(footTpl, footData{
-		pq.kind, count, haveNext, lastIdx, lastDom,
-		time.Since(start).String(), q, page, page > 1, page + 1,
-		dedup, noexp, pq.names, pq.hosts, wcMatch}))
+	if !watch {
+		sse.send("end", tplStr(footTpl, footData{
+			pq.kind, count, haveNext, lastIdx, lastDom,
+			time.Since(start).String(), q, page, page > 1, page + 1,
+			dedup, noexp, pq.names, pq.hosts, wcMatch}))
+		return
+	}
+
+	// watch mode: keep the stream open, poll for newly ingested matches.
+	// timestamp is insertion time (writers omit it - defaults server-side),
+	// so it is the correct incremental cursor; cert_index is not, since
+	// ingestion order across logs is not cert_index order. Second-resolution
+	// timestamps force >= comparison plus row-key dedup.
+	sse.send("status", "watching for new matches")
+	seenKeys := map[string]bool{}
+	deadline := time.Now().Add(30 * time.Minute)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+		if time.Now().After(deadline) {
+			sse.send("status", "watch timed out after 30m - reload to continue")
+			return
+		}
+		wpq := pq
+		wpq.args = append([]any{}, pq.args...)
+		wpred := "timestamp >= ?"
+		var targ any = lastSeen.Add(-2 * time.Second)
+		if lastSeen.IsZero() {
+			targ = time.Now() // nothing emitted yet - only fresh rows count
+		}
+		wpq.where = "(" + pq.where + ") AND " + wpred
+		wpq.args = append(wpq.args, targ)
+		if pq.p2where != "" {
+			wpq.p2where = "(" + pq.p2where + ") AND " + wpred
+			wpq.p2args = append(append([]any{}, pq.p2args...), targ)
+		}
+		// two-phase aux tables have no timestamp - force the direct scan path
+		wpq.domwhere = ""
+		wpq.p1where = ""
+		pctx, pcancel := context.WithTimeout(r.Context(), 60*time.Second)
+		pErr, pcnt, _, _, _, _ := runSearch(pctx, wpq, 0, "", "", dedup, noexp,
+			func(rw row) {
+				k := fmt.Sprint(rw.Index, "|", rw.Domain)
+				if seenKeys[k] {
+					return
+				}
+				if len(seenKeys) > 2000 {
+					seenKeys = map[string]bool{}
+				}
+				seenKeys[k] = true
+				onRow(rw)
+			},
+			func(nr nameRow) {},
+			nil, nil)
+		pcancel()
+		if pErr != "" && r.Context().Err() == nil {
+			sse.send("status", "watch poll error: "+pErr)
+		}
+		_ = pcnt
+	}
 }
 
 // searchInline streams the plain-HTML page as before - for curl and
@@ -1783,7 +1916,7 @@ func searchInline(w http.ResponseWriter, r *http.Request) {
 	q, after, afterd, wc, page, pq, dedup, noexp := searchArgs(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Accel-Buffering", "no") // let rows trickle through nginx
-	headTpl.Execute(w, formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp})
+	headTpl.Execute(w, formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp, Watch: r.URL.Query().Get("watch") == "1"})
 	if q == "" {
 		io.WriteString(w, "</body></html>")
 		return
@@ -2252,6 +2385,7 @@ func main() {
 	mux.HandleFunc("/", indexHandler)
 	mux.HandleFunc("/search", searchHandler)
 	mux.HandleFunc("/cert/", certHandler)
+	mux.HandleFunc("/certentry", certEntryHandler)
 	mux.HandleFunc("/ca", caHandler)
 	mux.HandleFunc("/stats", statsHandler)
 	mux.HandleFunc("/logs", logsHandler)
