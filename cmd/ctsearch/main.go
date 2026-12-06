@@ -271,7 +271,8 @@ func parseQuery(q string) parsed {
 	// re-applied in phase 2. Without this, "a.com issuer:X" was silently
 	// parsed as one giant domain literal. Values containing spaces need
 	// double quotes: issuer:"Let's Encrypt".
-	if terms := splitTerms(q); len(terms) > 1 {
+	terms := splitTerms(q)
+	if len(terms) > 1 {
 		var ps []parsed
 		for _, t := range terms {
 			p := parseQuery(t)
@@ -281,6 +282,14 @@ func parseQuery(q string) parsed {
 			ps = append(ps, p)
 		}
 		return combineParsed(ps)
+	}
+	// a single term is parsed from q verbatim below, but splitTerms is
+	// where quotes are stripped: issuer:"Let's Encrypt" must reach the
+	// operator as Let's Encrypt, not with literal quote characters.
+	// No recursion - the dequoted form is a fixed point of splitTerms.
+	if len(terms) == 1 && terms[0] != q {
+		q = terms[0]
+		low = strings.ToLower(q)
 	}
 
 	switch {
@@ -984,6 +993,7 @@ var rowTpl = template.Must(template.New("row").Funcs(
 type nameRow struct {
 	Domain       string
 	Index        uint64
+	Fingerprint  string // names: fp of the newest cert row; empty for hosts: (aggregate lacks it) - bare links hit collision disambiguation
 	Count        uint64
 	FirstSeen    time.Time // earliest insert carrying this name
 	LastSeen     time.Time // hosts: latest insert carrying this name
@@ -1003,16 +1013,22 @@ var nameRowTpl = template.Must(template.New("nrow").Funcs(
 <td class="hint">{{ts .LastNotAfter}}</td>
 {{end}}</tr>`))
 
-var footTpl = template.Must(template.New("foot").Funcs(
-	template.FuncMap{"urlquery": url.QueryEscape}).Parse(`<p>{{.Kind}}: {{.Count}} row(s){{if .HaveNext}}{{if .Names}} (display cap - more exist){{else}}+ (page limit){{end}}{{end}} in {{.Elapsed}} &middot; page {{.Page}}
+// footTpl interpolates query/cursor values raw: html/template applies
+// exactly one contextual URL escaping in query-parameter position.
+// Pre-encoding here (the old urlquery func) double-encoded every
+// operator query - %3A became %253A and pagination broke for any
+// query containing colons, spaces or other special characters.
+var footTpl = template.Must(template.New("foot").Parse(`<p>{{.Kind}}: {{.Count}} row(s){{if .HaveNext}}{{if .Names}} (display cap - more exist){{else}}+ (page limit){{end}}{{end}} in {{.Elapsed}} &middot; page {{.Page}}
 {{if .Wc}}<br>wildcard fallback: no exact matches - rows show coverage by <b>{{.Wc}}</b> (stored-name match, not proof of validity){{end}}
 {{if .PrevOK}}&nbsp; <a href="#" onclick="return goPrev()">&larr; prev</a>{{end}}
-{{if and .HaveNext (not .Names)}}&nbsp; <a href="search?q={{urlquery .Query}}{{if .NextAfter}}&amp;after={{.NextAfter}}{{end}}{{if .NextDom}}&amp;afterd={{urlquery .NextDom}}{{end}}&amp;page={{.NextPage}}{{if .Dedup}}&amp;dedup={{.Dedup}}{{end}}{{if .Noexp}}&amp;noexp=1{{end}}{{if .Wc}}&amp;wc={{.Wc}}{{end}}">next page &rarr;</a>{{end}}</p>`))
+{{if and .HaveNext (not .Names)}}&nbsp; <a href="search?q={{.Query}}{{if .NextAfter}}&amp;after={{.NextAfter}}{{end}}{{if .NextDom}}&amp;afterd={{.NextDom}}{{end}}&amp;page={{.NextPage}}{{if .Dedup}}&amp;dedup={{.Dedup}}{{end}}{{if .Noexp}}&amp;noexp=1{{end}}{{if .Wc}}&amp;wc={{.Wc}}{{end}}">next page &rarr;</a>{{end}}</p>`))
 
 // qhref builds a search href query value for a pivot link: prefix is the
 // query operator (or empty for a plain domain), val the term. Values with
 // whitespace are quoted so splitTerms keeps them as one term; embedded
 // quotes are stripped defensively since the grammar has no escape for them.
+// The result is interpolated into html/template URL attributes, which
+// escape it exactly once contextually - it must NOT be pre-encoded here.
 // fphex strips the colons of the stored fingerprint form for use in URL paths.
 func fphex(fp string) string { return strings.ReplaceAll(fp, ":", "") }
 
@@ -1038,7 +1054,7 @@ func qhref(prefix, val string) string {
 	if strings.ContainsAny(v, " \t") {
 		v = `"` + strings.ReplaceAll(v, `"`, "") + `"`
 	}
-	return url.QueryEscape(prefix + v)
+	return prefix + v
 }
 
 var certTpl = template.Must(template.New("cert").Funcs(
@@ -1051,6 +1067,10 @@ table{border-collapse:collapse;width:100%}
 th,td{border:1px solid #999;padding:3px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 th{background:#ddd;width:220px}
 pre{white-space:pre-wrap;word-break:break-all;margin:0}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid #999;
+border-top-color:#222;border-radius:50%;animation:sp .8s linear infinite;
+vertical-align:-2px;margin-right:.4em}
+@keyframes sp{to{transform:rotate(360deg)}}
 </style><base href="{{.Base}}"></head><body>
 <p><a href="">&larr; search</a></p>
 {{if .Err}}<p>{{.Err}}</p>{{else}}{{if .Candidates}}
@@ -1092,21 +1112,18 @@ Pick the intended one; fingerprinted links are unambiguous:</p>
 <div id="enrich"><p class="hint"><span class="spin"></span>fetching full certificate from the log&hellip;</p></div>
 <script>
 (function(){
-var u=new URL(location),m=u.pathname.match(/\/cert\/(\d+)(?:\/([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64}))?/);
+var u=new URL(location),m=u.pathname.match(/\/cert\/(\d+)(?:\/([0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}))?/);
 if(!m)return;
 fetch('certentry?idx='+m[1]+(m[2]?'&fp='+m[2]:'')).then(function(r){return r.json()}).then(function(d){
 var e=document.getElementById('enrich');
 if(d.error){e.innerHTML='<p class="hint">log enrichment unavailable: '+esc(d.error)+'</p>';return}
-var h='<h4>from log entry</h4><div class="tw"><table>';
-if(d.sha256)h+='<tr><th>sha256 (der)</th><td>'+esc(d.sha256)+'</td></tr>';
-if(d.issuer_dn)h+='<tr><th>issuer dn</th><td>'+esc(d.issuer_dn)+'</td></tr>';
-if(d.subject_dn)h+='<tr><th>subject dn</th><td>'+esc(d.subject_dn)+'</td></tr>';
-if(d.signature_algorithm)h+='<tr><th>signature</th><td>'+esc(d.signature_algorithm)+'</td></tr>';
-if(d.public_key)h+='<tr><th>public key</th><td>'+esc(d.public_key)+'</td></tr>';
-if(d.chain_length)h+='<tr><th>chain length</th><td>'+d.chain_length+'</td></tr>';
-if(d.ips&&d.ips.length)h+='<tr><th>ip sans</th><td>'+esc(d.ips.join(', '))+'</td></tr>';
-if(d.emails&&d.emails.length)h+='<tr><th>email sans</th><td>'+esc(d.emails.join(', '))+'</td></tr>';
-h+='</table></div>';
+function tbl(rows){var t='<div class="tw"><table>';rows.forEach(function(r){
+t+='<tr><th>'+esc(r.k)+'</th><td>'+esc(r.v)+'</td></tr>'});return t+'</table></div>'}
+var h='<h4>from log entry'+(d.precert?' (precertificate)':'')+'</h4>';
+if(d.leaf)h+=tbl(d.leaf);
+if(d.chain&&d.chain.length){
+h+='<h4>chain ('+d.chain_length+' certificate'+(d.chain_length==1?'':'s')+')</h4>';
+d.chain.forEach(function(c,i){h+='<p class="hint">chain certificate '+(i+2)+'</p>'+tbl(c)})}
 e.innerHTML=h;
 }).catch(function(){var e=document.getElementById('enrich');if(e)e.innerHTML=''});
 function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML}
@@ -1409,7 +1426,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 			exCol = `, argMax(domain, cert_index) AS ex`
 		}
 		nr, err := chConn.Query(qctx,
-			`SELECT `+groupCol+` AS domain, max(cert_index) AS mi, count() AS c, min(timestamp) AS first_seen`+exCol+`
+			`SELECT `+groupCol+` AS domain, max(cert_index) AS mi, count() AS c, min(timestamp) AS first_seen`+exCol+`, argMax(fingerprint, cert_index) AS fp
 			 FROM `+flagDBOr()+`.`+flagTableOr()+`
 			 WHERE `+nwhere+`
 			 GROUP BY `+groupCol+`
@@ -1428,9 +1445,9 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 			var v nameRow
 			var err error
 			if domFold {
-				err = nr.Scan(&v.Domain, &v.Index, &v.Count, &v.FirstSeen, &v.Example)
+				err = nr.Scan(&v.Domain, &v.Index, &v.Count, &v.FirstSeen, &v.Example, &v.Fingerprint)
 			} else {
-				err = nr.Scan(&v.Domain, &v.Index, &v.Count, &v.FirstSeen)
+				err = nr.Scan(&v.Domain, &v.Index, &v.Count, &v.FirstSeen, &v.Fingerprint)
 			}
 			if err != nil {
 				qErr = "scan: " + err.Error()
@@ -1688,7 +1705,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 			for rows.Next() {
 				var rw row
 				if err := rows.Scan(&rw.Index, &rw.Seen, &rw.NotBefore, &rw.NotAfter,
-					&rw.CN, &rw.Domain, &rw.Serial, &rw.O, &rw.Hostnames, &rw.Issuer, &rw.AKI); err != nil {
+					&rw.CN, &rw.Domain, &rw.Serial, &rw.O, &rw.Hostnames, &rw.Issuer, &rw.AKI, &rw.Fingerprint); err != nil {
 					qErr = "scan: " + err.Error()
 					break
 				}
@@ -1858,9 +1875,9 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 	watch := r.URL.Query().Get("watch") == "1" && !pq.names && !pq.hosts
 	watchBounded := pq.domwhere != "" || pq.p1where != "" || pq.single
 	if watch && !watchBounded {
-		// polls bypass the aux index paths (they lack a timestamp column until
-		// the cutover schema fix), so an unscoped watch would wide-scan the
-		// full table every cycle. Domain-scoped watches are bloom-bounded.
+		// an unscoped watch would wide-scan the full table every cycle even
+		// with index paths - the timestamp window alone is no seek. Domain-scoped
+		// watches are bloom-bounded.
 		sse.send("status", "watch unavailable for unscoped queries (full-scan cost) - use a domain-scoped query")
 		watch = false
 	}
@@ -1875,8 +1892,23 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 		}
 		sse.send("row", tplStr(rowTpl, rw))
 	}
+	// both phases emit through this dedup wrapper: the initial rows seed the
+	// keyset, otherwise the first poll's 2s overlap window would re-emit them.
+	// the key carries the fingerprint because cert_index collides across logs
+	seenKeys := map[string]bool{}
+	emitRow := func(rw row) {
+		k := fmt.Sprint(rw.Index, "|", rw.Domain, "|", rw.Fingerprint)
+		if seenKeys[k] {
+			return
+		}
+		if len(seenKeys) > 2000 {
+			seenKeys = map[string]bool{}
+		}
+		seenKeys[k] = true
+		onRow(rw)
+	}
 	qErr, count, haveNext, lastIdx, lastDom, wcMatch := runSearch(qctx, pq, after, afterd, wc, dedup, noexp,
-		onRow,
+		emitRow,
 		func(nr nameRow) { sse.send("row", tplStr(nameRowTpl, nr)) },
 		func(s string) { sse.send("status", s) },
 		func(n string) {
@@ -1900,8 +1932,16 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 	// ingestion order across logs is not cert_index order. Second-resolution
 	// timestamps force >= comparison plus row-key dedup.
 	sse.send("status", "watching for new matches")
-	seenKeys := map[string]bool{}
+	if lastSeen.IsZero() {
+		// pin the watermark once at watch start: re-reading time.Now() every
+		// iteration (while zero rows keep it zero) ratchets the window ahead
+		// of anything ingest can ever produce, so initially-empty watches
+		// could never fire. The -2s comparison buffer plus row-key dedup
+		// absorb the overlap with the initial query.
+		lastSeen = time.Now()
+	}
 	deadline := time.Now().Add(30 * time.Minute)
+	errStreak := 0
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1925,27 +1965,35 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 			wpq.p2where = "(" + pq.p2where + ") AND " + wpred
 			wpq.p2args = append(append([]any{}, pq.p2args...), targ)
 		}
-		// two-phase aux tables have no timestamp - force the direct scan path
-		wpq.domwhere = ""
-		wpq.p1where = ""
+		// aux tables carry timestamps since the cutover schema fix - scope
+		// the phase-1 index scans with the same window rather than bypassing
+		// them: on large zones new certs sit beyond the DISTINCT window
+		// forever unless the timestamp filter happens inside the index scan
+		if pq.domwhere != "" {
+			wpq.domwhere = "(" + pq.domwhere + ") AND " + wpred
+			wpq.domargs = append(append([]any{}, pq.domargs...), targ)
+		}
+		if pq.p1where != "" {
+			wpq.p1where = "(" + pq.p1where + ") AND " + wpred
+			wpq.p1args = append(append([]any{}, pq.p1args...), targ)
+		}
 		pctx, pcancel := context.WithTimeout(r.Context(), 60*time.Second)
 		pErr, pcnt, _, _, _, _ := runSearch(pctx, wpq, 0, "", "", dedup, noexp,
-			func(rw row) {
-				k := fmt.Sprint(rw.Index, "|", rw.Domain)
-				if seenKeys[k] {
-					return
-				}
-				if len(seenKeys) > 2000 {
-					seenKeys = map[string]bool{}
-				}
-				seenKeys[k] = true
-				onRow(rw)
-			},
+			emitRow,
 			func(nr nameRow) {},
 			nil, nil)
 		pcancel()
 		if pErr != "" && r.Context().Err() == nil {
+			errStreak++
+			if errStreak >= 6 {
+				// 30s of continuous failure is structural, not transient -
+				// better an honest dead stop than 360 silent rescans
+				sse.send("status", "watch aborted after repeated poll errors: "+pErr)
+				return
+			}
 			sse.send("status", "watch poll error: "+pErr)
+		} else {
+			errStreak = 0
 		}
 		_ = pcnt
 	}
@@ -2161,13 +2209,18 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 		certTpl.Execute(w, p)
 		return
 	}
+	// assigned here, not just in the detail path: the collision-candidates
+	// page also keys its fingerprint links off .Index
+	p.Index = n
 	var (
 		nb, na                                                                                              uint64
 		ts                                                                                                  time.Time
 		cn, o, l, st, c, ou, email, hn, san, ser, fp, alg, aki, ski, aia, ku, eku, bc, cp, sct, tld, rd, cl string
 	)
 	pw := idxPred(n)
-	fpParam := r.URL.Query().Get("fp")
+	// fpColonForm normalizes either hex form to the stored colon form and
+	// yields "" for missing/malformed input, which the bare-index path handles
+	fpParam := fpColonForm(r.URL.Query().Get("fp"))
 	if fpPath != "" {
 		// stored fingerprints are 20-byte colon-hex (40 chars clean);
 		// accept full sha256 length too for forward compatibility
@@ -2437,6 +2490,24 @@ func flagDomOr() string {
 	return flagDBOr() + "." + *flagDomTable
 }
 
+// newMux wires the application routes. Extracted from main so integration
+// tests exercise the exact production routing table.
+func newMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", indexHandler)
+	mux.HandleFunc("/search", searchHandler)
+	mux.HandleFunc("/cert/", certHandler)
+	mux.HandleFunc("/certentry", certEntryHandler)
+	mux.HandleFunc("/ca", caHandler)
+	mux.HandleFunc("/stats", statsHandler)
+	mux.HandleFunc("/logs", logsHandler)
+	mux.HandleFunc("/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		io.WriteString(w, openapiSpec)
+	})
+	return mux
+}
+
 func main() {
 	flag.Parse()
 	base = *flagBase
@@ -2469,18 +2540,7 @@ func main() {
 		log.Fatalf("clickhouse connect: %v", err)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", indexHandler)
-	mux.HandleFunc("/search", searchHandler)
-	mux.HandleFunc("/cert/", certHandler)
-	mux.HandleFunc("/certentry", certEntryHandler)
-	mux.HandleFunc("/ca", caHandler)
-	mux.HandleFunc("/stats", statsHandler)
-	mux.HandleFunc("/logs", logsHandler)
-	mux.HandleFunc("/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/yaml")
-		io.WriteString(w, openapiSpec)
-	})
+	mux := newMux()
 
 	srv := &http.Server{
 		Addr:              *flagListen,

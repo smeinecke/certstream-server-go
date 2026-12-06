@@ -78,7 +78,10 @@ if [ "${1:-}" = "combine" ]; then
     for tbl in $($CH -q "SELECT name FROM system.tables WHERE database='$DB' AND name LIKE 'dom_stats\\_bf\\_2%' ORDER BY name" </dev/null); do
         rows=$($CH -q "SELECT count() FROM $DB.$tbl" </dev/null)
         echo "combining $tbl ($rows rows) into dom_stats"
-        q "INSERT INTO $DB.dom_stats SELECT * FROM $DB.$tbl"
+        q "INSERT INTO $DB.dom_stats SELECT * FROM $DB.$tbl
+           SETTINGS max_block_size=4096, preferred_block_size_bytes=4194304,
+             min_insert_block_size_rows=4096, min_insert_block_size_bytes=4194304,
+             max_insert_block_size=4096, max_threads=4"
         q "DROP TABLE $DB.$tbl"
         n=$((n+1))
     done

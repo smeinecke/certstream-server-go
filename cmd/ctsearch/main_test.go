@@ -1,8 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/net/html"
 )
 
 func TestDomScope(t *testing.T) {
@@ -321,13 +328,13 @@ func TestParseQueryHosts(t *testing.T) {
 		{"hosts:*.example.com", true, "example.com", true, false},
 		{"hosts:EXAMPLE.com", true, "example.com", false, false},
 		{"hosts:", false, "", false, true},
-		{"hosts:com", false, "", false, true},      // no dot
-		{"hosts:x*.com", false, "", false, true},   // mid-label wildcard
+		{"hosts:com", false, "", false, true},         // no dot
+		{"hosts:x*.com", false, "", false, true},      // mid-label wildcard
 		{"hosts:ntldstats.*", false, "", false, true}, // cross-tld wildcard regression
-		{"hosts:-bad.com", false, "", false, true}, // leading hyphen
-		{"hosts:bad-.com", false, "", false, true}, // trailing hyphen
-		{"hosts:a b.com", false, "", false, true},  // space
-		{"example.com", false, "", false, false},  // not a hosts query
+		{"hosts:-bad.com", false, "", false, true},    // leading hyphen
+		{"hosts:bad-.com", false, "", false, true},    // trailing hyphen
+		{"hosts:a b.com", false, "", false, true},     // space
+		{"example.com", false, "", false, false},      // not a hosts query
 	}
 	for _, c := range cases {
 		p := parseQuery(c.q)
@@ -425,5 +432,347 @@ func TestCoveredUnion(t *testing.T) {
 	// no crawler: monitor only
 	if got := coveredUnion(nil, 100, 300); got != 100 {
 		t.Fatalf("monitor-only: got %d want 100", got)
+	}
+}
+
+// --- link encoding regression tests -----------------------------------------
+//
+// The pivot/pagination links must survive the full round trip: template
+// rendering -> html escaping -> browser request -> server-side URL decoding
+// -> parseQuery. html/template contextually escapes interpolations in URL
+// attributes exactly once, so values must be interpolated RAW; any
+// pre-encoding (url.QueryEscape) double-encodes and the query parser sees
+// percent garbage.
+
+type anchor struct {
+	href string
+	text string
+}
+
+func extractAnchors(t *testing.T, htmlStr string) []anchor {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(htmlStr))
+	if err != nil {
+		t.Fatalf("parse html: %v", err)
+	}
+	var out []anchor
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			var a anchor
+			for _, attr := range n.Attr {
+				if attr.Key == "href" {
+					a.href = attr.Val
+				}
+			}
+			if n.FirstChild != nil && n.FirstChild.Type == html.TextNode {
+				a.text = n.FirstChild.Data
+			}
+			if a.href != "" {
+				out = append(out, a)
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return out
+}
+
+// searchLinkQuery extracts the decoded q parameter of an internal search
+// link. This is exactly what the server sees after the browser's request
+// is decoded once.
+func searchLinkQuery(t *testing.T, href string) (q string, vals url.Values, ok bool) {
+	t.Helper()
+	u, err := url.Parse(strings.ReplaceAll(href, "&amp;", "&"))
+	if err != nil {
+		t.Fatalf("href %q does not parse: %v", href, err)
+	}
+	vals = u.Query()
+	if !strings.Contains(u.Path, "search") {
+		return "", vals, false
+	}
+	return vals.Get("q"), vals, true
+}
+
+func TestCertTplPivotLinksRoundTrip(t *testing.T) {
+	// hostile-but-realistic field values covering colon, spaces,
+	// apostrophe, plus, ampersand, hash, equals and literal percent
+	cn := `plus+amp&hash#eq=pct%.example.com` // no spaces: raw pivot value
+	org := `Let's Encrypt & Co.`              // spaces: quoted pivot value
+	issuer := `/C=US/O=Let's Encrypt/CN=R11`  // slashes, equals, apostrophe, spaces
+	aki := "keyid:aa:bb:cc:dd"
+	ski := "keyid:11:22:33:44"
+	serial := "03:ab:cd"
+	data := map[string]any{
+		"Base": "/ct/", "Err": "", "Candidates": nil,
+		"Index": uint64(42), "Seen": "2026-01-02 15:04:05 UTC",
+		"NotBefore": uint64(1700000000), "NotAfter": uint64(1800000000),
+		"CN": cn, "O": org, "L": "", "ST": "", "C": "US", "OU": "",
+		"Email": "", "NamesPretty": cn, "SAN": cn, "Serial": serial,
+		"Fingerprint": "AA:BB", "SigAlg": "SHA256-RSA",
+		"Names": []string{cn, "*.example.com"},
+		"AKI":   aki, "SKI": ski, "AIA": "", "KU": "", "EKU": "",
+		"BC": "", "CP": "", "SCT": "",
+		"TLD": "com", "RootDomain": "example.com",
+		"CertLink": "https://log.example.com/ct/v1/get-entries?start=1&end=1",
+		"Issuer":   issuer,
+	}
+	var b strings.Builder
+	if err := certTpl.Execute(&b, data); err != nil {
+		t.Fatalf("render certTpl: %v", err)
+	}
+	links := extractAnchors(t, b.String())
+
+	// expected decoded q values for the pivots that must exist
+	want := map[string]string{
+		"cn":     "cn:" + cn,
+		"o":      `o:"` + org + `"`,
+		"serial": "serial:" + serial,
+		"aki":    "aki:" + aki,
+		"ski":    "ski:" + ski,
+		"issuer": `issuer:"` + issuer + `"`,
+		"root":   "example.com",
+		"name1":  cn,
+		"name2":  "*.example.com",
+	}
+	found := map[string]string{}
+	for _, a := range links {
+		q, _, ok := searchLinkQuery(t, a.href)
+		if !ok {
+			continue // cert_link external, back-to-search link
+		}
+		switch {
+		case strings.HasPrefix(q, "cn:"):
+			found["cn"] = q
+		case strings.HasPrefix(q, "o:"):
+			found["o"] = q
+		case strings.HasPrefix(q, "serial:"):
+			found["serial"] = q
+		case strings.HasPrefix(q, "aki:"):
+			found["aki"] = q
+		case strings.HasPrefix(q, "ski:"):
+			found["ski"] = q
+		case strings.HasPrefix(q, "issuer:"):
+			found["issuer"] = q
+		case q == "example.com":
+			found["root"] = q
+		case q == cn:
+			found["name1"] = q
+		case q == "*.example.com":
+			found["name2"] = q
+		}
+	}
+	for k, w := range want {
+		if found[k] == "" {
+			t.Errorf("pivot link %q not found in rendered page", k)
+			continue
+		}
+		if found[k] != w {
+			t.Errorf("pivot %q decodes to %q, want %q", k, found[k], w)
+		}
+	}
+
+	// representative pivots must also survive parseQuery with correct
+	// predicate arguments - the generated links use quoting which the
+	// parser must understand
+	if p := parseQuery(want["issuer"]); p.args == nil || len(p.args) != 1 || p.args[0] != issuer {
+		t.Errorf("parseQuery(%q) args = %v, want [%q]", want["issuer"], p.args, issuer)
+	}
+	if p := parseQuery(want["o"]); len(p.args) != 1 || p.args[0] != org {
+		t.Errorf("parseQuery(%q) args = %v, want [%q]", want["o"], p.args, org)
+	}
+	if p := parseQuery(want["cn"]); len(p.args) != 1 || p.args[0] != cn {
+		t.Errorf("parseQuery(%q) args = %v, want [%q]", want["cn"], p.args, cn)
+	}
+}
+
+func TestFootTplNextLinkRoundTrip(t *testing.T) {
+	fd := footData{
+		Kind: "issuer", Count: 250, HaveNext: true,
+		NextAfter: 12345, NextDom: `weird+dom&ain%.example.com`,
+		Elapsed: "1.5s", Query: `issuer:"Let's Encrypt"`,
+		Page: 2, PrevOK: true, NextPage: 3,
+		Dedup: "1", Noexp: true, Wc: "*.example.com",
+	}
+	var b strings.Builder
+	if err := footTpl.Execute(&b, fd); err != nil {
+		t.Fatalf("render footTpl: %v", err)
+	}
+	var nextHref string
+	for _, a := range extractAnchors(t, b.String()) {
+		if strings.Contains(a.text, "next") {
+			nextHref = a.href
+		}
+	}
+	if nextHref == "" {
+		t.Fatal("no next-page link rendered")
+	}
+	_, vals, ok := searchLinkQuery(t, nextHref)
+	if !ok {
+		t.Fatalf("next link %q is not a search link", nextHref)
+	}
+	checks := map[string]string{
+		"q":      `issuer:"Let's Encrypt"`,
+		"after":  "12345",
+		"afterd": `weird+dom&ain%.example.com`,
+		"page":   "3",
+		"dedup":  "1",
+		"noexp":  "1",
+		"wc":     "*.example.com",
+	}
+	for k, w := range checks {
+		if got := vals.Get(k); got != w {
+			t.Errorf("param %q = %q, want %q", k, got, w)
+		}
+	}
+}
+
+func TestParseQuerySingleQuotedTerm(t *testing.T) {
+	// a single quoted operator term must reach the operator without the
+	// literal quote characters - splitTerms strips them but parseQuery
+	// only consulted splitTerms for multi-term input
+	cases := []struct {
+		q    string
+		arg  string
+		kind string
+	}{
+		{`issuer:"Let's Encrypt"`, "Let's Encrypt", "issuer"},
+		{`o:"Example Company Inc"`, "Example Company Inc", "subject O"},
+		{`cn:"my service"`, "my service", "subject CN"},
+		{`issuer:"Let's Encrypt, Inc."`, "Let's Encrypt, Inc.", "issuer"},
+	}
+	for _, c := range cases {
+		p := parseQuery(c.q)
+		if len(p.args) != 1 || p.args[0] != c.arg {
+			t.Errorf("parseQuery(%q) args = %v, want [%q]", c.q, p.args, c.arg)
+		}
+	}
+	// unquoted free-text merging still works as before
+	if p := parseQuery(`issuer:Let's Encrypt`); len(p.args) != 1 || p.args[0] != "Let's Encrypt" {
+		t.Errorf("unquoted issuer merge broke: args = %v", p.args)
+	}
+	// compound queries keep working, quoted operator term inside
+	p := parseQuery(`example.com issuer:"Let's Encrypt"`)
+	if len(p.args) == 0 {
+		t.Fatalf("compound parse lost args: %+v", p)
+	}
+	hasIssuer := false
+	for _, a := range p.args {
+		if a == "Let's Encrypt" {
+			hasIssuer = true
+		}
+	}
+	if !hasIssuer {
+		t.Errorf("compound issuer arg missing/deformed: %v", p.args)
+	}
+	// documented limitation: embedded literal double quotes are stripped
+	// by qhref when whitespace is present (the grammar has no quote
+	// escape) - an O of `Say "Hi" Inc` pivots as `o:"Say Hi Inc"`
+	if got := qhref("o:", `Say "Hi" Inc`); strings.Contains(got, `\"Hi\"`) {
+		t.Errorf("qhref keeps embedded quotes - grammar cannot parse them: %q", got)
+	}
+}
+
+func TestLogsHandler(t *testing.T) {
+	// deterministic /logs coverage without network or ClickHouse:
+	// operator/sth caches are injected, positions come from a temp
+	// recovery file, crawler state from a temp dir
+	dir := t.TempDir()
+	idx := `{"log.test.example/op2026": 800, "dead.example.net/x": 5}`
+	if err := os.WriteFile(dir+"/ct_index.json", []byte(idx), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := dir + "/crawl"
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// crawler covers [700,900) - union with monitor [0,800) = [0,900) = 90%
+	st := `{"log":"https://log.test.example/op2026","done":[{"start":700,"end":900}],"entry_type":"precert"}`
+	if err := os.WriteFile(stateDir+"/test.state", []byte(st), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldIdx, oldCrawl := *flagCTIndex, *flagCrawlState
+	*flagCTIndex, *flagCrawlState = dir+"/ct_index.json", stateDir
+	t.Cleanup(func() { *flagCTIndex, *flagCrawlState = oldIdx, oldCrawl })
+
+	opCache.Lock()
+	opCache.at = time.Now()
+	opCache.ursl = map[string]string{"log.test.example/op2026": "TestOp"}
+	opCache.Unlock()
+	t.Cleanup(func() {
+		opCache.Lock()
+		opCache.at = time.Time{}
+		opCache.ursl = nil
+		opCache.Unlock()
+	})
+	sthCache.Lock()
+	sthCache.at = time.Now()
+	sthCache.entries = map[string]uint64{"log.test.example/op2026": 1000}
+	sthCache.errs = map[string]string{"dead.example.net/x": "no get-sth/checkpoint response"}
+	sthCache.Unlock()
+	t.Cleanup(func() {
+		sthCache.Lock()
+		sthCache.at = time.Time{}
+		sthCache.entries = nil
+		sthCache.errs = nil
+		sthCache.Unlock()
+	})
+
+	req := httptest.NewRequest("GET", "/logs", nil)
+	req.Header.Set("Accept", "application/json")
+	rec := httptest.NewRecorder()
+	logsHandler(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	var entries []logEntry
+	if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("%d entries, want 2", len(entries))
+	}
+	// dead log sorts within its group by lag/health; find entries by URL
+	byURL := map[string]logEntry{}
+	for _, e := range entries {
+		byURL[e.URL] = e
+	}
+	live := byURL["log.test.example/op2026"]
+	if live.Operator != "TestOp" {
+		t.Errorf("operator %q, want TestOp", live.Operator)
+	}
+	// SthOK is json:"-" by design - tree size presence is the observable signal
+	if live.TreeSize != 1000 {
+		t.Errorf("tree size %d, want 1000", live.TreeSize)
+	}
+	if live.Lag != 200 {
+		t.Errorf("lag %d, want 200", live.Lag)
+	}
+	if live.Coverage != "80.0%" {
+		t.Errorf("coverage %q, want 80.0%%", live.Coverage)
+	}
+	if live.TrueCov != "90.0%" {
+		t.Errorf("true coverage %q, want 90.0%%", live.TrueCov)
+	}
+	dead := byURL["dead.example.net/x"]
+	if dead.TreeSize != 0 {
+		t.Errorf("dead log tree size %d, want 0", dead.TreeSize)
+	}
+	if dead.ProbeErr == "" {
+		t.Error("dead log should carry the probe error")
+	}
+
+	// missing recovery file renders the no-data page, not an error
+	*flagCTIndex = dir + "/nonexistent.json"
+	rec2 := httptest.NewRecorder()
+	logsHandler(rec2, httptest.NewRequest("GET", "/logs", nil))
+	if rec2.Code != 200 {
+		t.Fatalf("missing-file status %d", rec2.Code)
+	}
+	if !strings.Contains(rec2.Body.String(), "no ct_index data") {
+		t.Error("missing recovery file should render the no-data note")
 	}
 }

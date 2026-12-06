@@ -40,6 +40,25 @@ You can use it by running this command:
 > [!WARNING]  
 > If you don't mount your own config file, the default config (config.sample.yaml) will be used. For more details, check out the [wiki](https://github.com/d-Rickyy-b/certstream-server-go/wiki/Configuration).
 
+## Tests
+
+The fast suite runs without external services:
+
+`go test ./...`
+
+ctsearch additionally has two opt-in tiers. Both must *fail* when enabled but
+their dependency is missing - a green run is never a silently-skipped one:
+
+- `CTSEARCH_INTEGRATION=1 go test ./cmd/ctsearch/ -run Integration` - spins up
+  the pinned production ClickHouse image via docker (no extra Go deps), loads
+  the authoritative schema including the materialized views, and exercises
+  search, pagination, hosts:, wildcard fallback, collisions and JSON output
+  end to end through the real mux.
+- `CTSEARCH_E2E=1 go test ./cmd/ctsearch/ -run E2E` - headless chrome
+  (override the binary path with `CTSEARCH_CHROME`) driving the SSE stream,
+  cert enrichment, the pagination cursor stack and watch mode in a real
+  browser. Implies the integration harness.
+
 ## Connecting
 
 certstream-server-go offers multiple endpoints to connect to.
