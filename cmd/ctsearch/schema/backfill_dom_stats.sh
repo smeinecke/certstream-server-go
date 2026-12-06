@@ -24,9 +24,15 @@ CH_PORT="${CH_PORT:-9000}"
 CH_USER="${CH_USER:-default}"
 CHPASS_FILE="${CHPASS_FILE:-/root/chwrite.password}"
 DB=certstream
-# external GROUP BY spill cap - the box has 32G total, CH capped ~22-24G;
-# keep group-by memory bounded and let it spill to disk instead of OOMing
-GB_CAP="${GB_CAP:-15000000000}"
+# memory model: streaming in-order aggregation over the table key order.
+# certs is ordered by (domain, not_before, cert_index), so GROUP BY domain can
+# stream - groups finalize as the scan passes them, memory stays flat. the
+# actual bomb was never the hash table: fat uniqCombined64 states (up to ~100k
+# for heavy domains) piled up in default-sized output and insert-squash blocks
+# (~1M rows) and blew every cap within seconds. small blocks keep the pipeline
+# thin: measured ~150mib flat at ~845k rows/sec single-threaded.
+# months run in parallel - partitions are disjoint file sets, memory is small,
+# and the wall time becomes the largest month instead of the sum.
 SLEEP_BETWEEN="${SLEEP_BETWEEN:-5}"
 
 PASS="$(cat "$CHPASS_FILE")"
@@ -41,6 +47,9 @@ STATS_COLS="domain_rev String, domain String,
   last_not_after AggregateFunction(max, UInt64),
   mi AggregateFunction(max, UInt64)"
 
+# domain_rev is functionally dependent on domain, so GROUP BY domain alone
+# yields identical groups - and it matches the table key order exactly, which
+# is what makes the streaming aggregation legal
 SELECT_SHAPE="SELECT reverse(domain) AS domain_rev, domain,
     uniqCombined64State(cert_index) AS certs,
     minState(timestamp)  AS first_seen,
@@ -49,8 +58,14 @@ SELECT_SHAPE="SELECT reverse(domain) AS domain_rev, domain,
     maxState(cert_index) AS mi
   FROM $DB.certs
   WHERE toYYYYMM(timestamp) = {part}
-  GROUP BY domain_rev, domain
-  SETTINGS max_bytes_before_external_group_by = $GB_CAP"
+  GROUP BY domain
+  SETTINGS optimize_aggregation_in_order = 1,
+    optimize_read_in_order = 1,
+    max_memory_usage = 2000000000,
+    max_threads = 1,
+    max_block_size = 4096,
+    min_insert_block_size_rows = 4096,
+    min_insert_block_size_bytes = 16000000"
 
 if [ "${1:-}" = "combine" ]; then
     # validation gate: every month partition of certs must have a manifest row
@@ -78,35 +93,74 @@ fi
 partitions=$($CH -q "SELECT DISTINCT partition FROM system.parts WHERE database='$DB' AND table='certs' AND active ORDER BY partition" </dev/null)
 echo "partitions: $(echo "$partitions" | tr '\n' ' ')"
 
+# prepare: determine pending partitions and (re)create their staging tables.
+# staging tables exist before their insert starts, so an interruption leaves a
+# half-filled staging table with no manifest row - the ambiguous-state the
+# discipline below drops and rebuilds, never continues.
+pending=""
 for part in $partitions; do
-    staging="dom_stats_bf_$part"
     done_already=$($CH -q "SELECT count() FROM $DB.dom_stats_bf_log WHERE partition = '$part'" </dev/null)
     if [ "$done_already" != "0" ]; then
         echo "$part: already in manifest - skip"
         continue
     fi
+    staging="dom_stats_bf_$part"
     staging_exists=$($CH -q "SELECT count() FROM system.tables WHERE database='$DB' AND table='$staging'" </dev/null)
     if [ "$staging_exists" != "0" ]; then
         echo "$part: stale staging table from ambiguous attempt - dropping and rebuilding"
         q "DROP TABLE $DB.$staging"
     fi
-    echo "$part: building chunk..."
     q "CREATE TABLE $DB.$staging ($STATS_COLS) ENGINE = AggregatingMergeTree ORDER BY (domain_rev, domain)"
-    if ! $CH -q "INSERT INTO $DB.$staging ${SELECT_SHAPE//\{part\}/$part}" </dev/null; then
+    pending="$pending $part"
+done
+
+if [ -z "$pending" ]; then
+    echo "nothing pending. Inspect, then run: $0 combine"
+    exit 0
+fi
+
+# launch all month inserts in parallel: disjoint partition file sets, ~150mib
+# and one scan thread each, wall time becomes the biggest month not the sum
+pids=""
+for part in $pending; do
+    staging="dom_stats_bf_$part"
+    echo "$part: launching chunk insert..."
+    ( if $CH -q "INSERT INTO $DB.$staging ${SELECT_SHAPE//\{part\}/$part}" </dev/null 2>"/tmp/bf_$part.err"; then
+          echo ok > "/tmp/bf_$part.rc"
+      else
+          echo fail > "/tmp/bf_$part.rc"
+      fi ) &
+    pids="$pids $!"
+done
+echo "waiting for parallel chunks:$pending"
+# shellcheck disable=SC2086
+wait $pids
+
+fail=""
+for part in $pending; do
+    staging="dom_stats_bf_$part"
+    if [ "$(cat /tmp/bf_$part.rc 2>/dev/null)" != "ok" ]; then
         echo "$part: INSERT FAILED - dropping ambiguous staging, fix cause and rerun" >&2
+        sed 's/^/  /' "/tmp/bf_$part.err" 2>/dev/null | tail -5 >&2
         q "DROP TABLE IF EXISTS $DB.$staging"
-        exit 1
+        fail="yes"
+        continue
     fi
     rows=$($CH -q "SELECT count() FROM $DB.$staging" </dev/null)
     src_rows=$($CH -q "SELECT count() FROM $DB.certs WHERE toYYYYMM(timestamp) = $part" </dev/null)
     if [ "$src_rows" != "0" ] && [ "$rows" = "0" ]; then
         echo "$part: SANITY FAIL - source has $src_rows rows but staging is empty" >&2
         q "DROP TABLE $DB.$staging"
-        exit 1
+        fail="yes"
+        continue
     fi
     q "INSERT INTO $DB.dom_stats_bf_log (partition, rows) VALUES ('$part', $rows)"
-    echo "$part: done ($rows domain groups from $src_rows rows), sleeping $SLEEP_BETWEEN s"
-    sleep "$SLEEP_BETWEEN"
+    echo "$part: done ($rows domain groups from $src_rows rows)"
 done
 
+if [ -n "$fail" ]; then
+    echo "at least one chunk failed - fix cause and rerun; successful chunks are in the manifest" >&2
+    exit 1
+fi
+rm -f /tmp/bf_*.rc /tmp/bf_*.err
 echo "all chunks complete. Inspect, then run: $0 combine"

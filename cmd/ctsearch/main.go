@@ -965,8 +965,8 @@ func issuerCN(dn string) string {
 }
 
 var rowTpl = template.Must(template.New("row").Funcs(
-	template.FuncMap{"ts": tsFormat, "hl": hlText, "issuerCN": issuerCN}).Parse(`<tr>
-<td class="idx"><a href="cert/{{.Index}}">{{.Index}}</a></td>
+	template.FuncMap{"ts": tsFormat, "hl": hlText, "issuerCN": issuerCN, "fphex": fphex}).Parse(`<tr>
+<td class="idx"><a href="cert/{{.Index}}{{if .Fingerprint}}/{{fphex .Fingerprint}}{{end}}">{{.Index}}</a></td>
 <td>{{.Seen.Format "2006-01-02"}}</td>
 <td>{{ts .NotBefore}}</td>
 <td>{{ts .NotAfter}}</td>
@@ -994,9 +994,9 @@ type nameRow struct {
 }
 
 var nameRowTpl = template.Must(template.New("nrow").Funcs(
-	template.FuncMap{"hl": hlText, "ts": tsFormat}).Parse(`<tr>
+	template.FuncMap{"hl": hlText, "ts": tsFormat, "fphex": fphex}).Parse(`<tr>
 <td><a href="search?q={{.Domain}}">{{hl .Domain .Hl}}</a>{{if .Example}} <span class="hint">(e.g. {{hl .Example .Hl}})</span>{{end}}</td>
-<td class="idx"><a href="cert/{{.Index}}">{{.Index}}</a></td>
+<td class="idx"><a href="cert/{{.Index}}{{if .Fingerprint}}/{{fphex .Fingerprint}}{{end}}">{{.Index}}</a></td>
 <td>{{.Count}}</td>
 <td class="hint">{{.FirstSeen.Format "2006-01-02"}}</td>
 {{if .Hosts}}<td class="hint">{{.LastSeen.Format "2006-01-02"}}</td>
@@ -1009,8 +1009,40 @@ var footTpl = template.Must(template.New("foot").Funcs(
 {{if .PrevOK}}&nbsp; <a href="#" onclick="return goPrev()">&larr; prev</a>{{end}}
 {{if and .HaveNext (not .Names)}}&nbsp; <a href="search?q={{urlquery .Query}}{{if .NextAfter}}&amp;after={{.NextAfter}}{{end}}{{if .NextDom}}&amp;afterd={{urlquery .NextDom}}{{end}}&amp;page={{.NextPage}}{{if .Dedup}}&amp;dedup={{.Dedup}}{{end}}{{if .Noexp}}&amp;noexp=1{{end}}{{if .Wc}}&amp;wc={{.Wc}}{{end}}">next page &rarr;</a>{{end}}</p>`))
 
+// qhref builds a search href query value for a pivot link: prefix is the
+// query operator (or empty for a plain domain), val the term. Values with
+// whitespace are quoted so splitTerms keeps them as one term; embedded
+// quotes are stripped defensively since the grammar has no escape for them.
+// fphex strips the colons of the stored fingerprint form for use in URL paths.
+func fphex(fp string) string { return strings.ReplaceAll(fp, ":", "") }
+
+// fpColonForm normalizes a hex fingerprint (40 or 64 chars, colons or not)
+// to the stored uppercase colon-separated form; "" if the input is malformed.
+func fpColonForm(fp string) string {
+	h := strings.ToUpper(strings.ReplaceAll(fp, ":", ""))
+	if len(h) != 64 && len(h) != 40 {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(h); i += 2 {
+		if i > 0 {
+			b.WriteByte(':')
+		}
+		b.WriteString(h[i : i+2])
+	}
+	return b.String()
+}
+
+func qhref(prefix, val string) string {
+	v := val
+	if strings.ContainsAny(v, " \t") {
+		v = `"` + strings.ReplaceAll(v, `"`, "") + `"`
+	}
+	return url.QueryEscape(prefix + v)
+}
+
 var certTpl = template.Must(template.New("cert").Funcs(
-	template.FuncMap{"ts": tsFormat}).Parse(`<!DOCTYPE html>
+	template.FuncMap{"ts": tsFormat, "qhref": qhref, "fphex": fphex}).Parse(`<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>cert {{.Index}}</title>
 <style>
 body{font-family:monospace;font-size:13px;margin:2em auto;padding:0 12px;max-width:1200px;box-sizing:border-box}
@@ -1021,38 +1053,48 @@ th{background:#ddd;width:220px}
 pre{white-space:pre-wrap;word-break:break-all;margin:0}
 </style><base href="{{.Base}}"></head><body>
 <p><a href="">&larr; search</a></p>
-{{if .Err}}<p>{{.Err}}</p>{{else}}
+{{if .Err}}<p>{{.Err}}</p>{{else}}{{if .Candidates}}
+<h3>ambiguous cert_index {{.Index}}</h3>
+<p>cert_index is the per-log entry number, not a global id - this index is
+shared by {{len .Candidates}} different certificates from different logs.
+Pick the intended one; fingerprinted links are unambiguous:</p>
+<table>
+<tr><th>fingerprint</th><th>subject CN</th><th>names</th></tr>
+{{range .Candidates}}<tr><td><a href="cert/{{$.Index}}/{{fphex .Fp}}">{{.Fp}}</a></td><td>{{.CN}}</td><td>{{.Domains}}</td></tr>
+{{end}}</table>
+{{else}}
 <div class="tw"><table>
 <tr><th>cert_index</th><td>{{.Index}}</td></tr>
 <tr><th>seen (inserted)</th><td>{{.Seen}}</td></tr>
 <tr><th>not_before</th><td>{{ts .NotBefore}}</td></tr>
 <tr><th>not_after</th><td>{{ts .NotAfter}}</td></tr>
-<tr><th>subject CN</th><td>{{.CN}}</td></tr>
-<tr><th>subject O / L / ST / C / OU</th><td>{{.O}} / {{.L}} / {{.ST}} / {{.C}} / {{.OU}}</td></tr>
+<tr><th>subject CN</th><td>{{if .CN}}<a href="search?q={{qhref "cn:" .CN}}">{{.CN}}</a>{{end}}</td></tr>
+<tr><th>subject O / L / ST / C / OU</th><td>{{if .O}}<a href="search?q={{qhref "o:" .O}}">{{.O}}</a>{{end}} / {{if .L}}<a href="search?q={{qhref "l:" .L}}">{{.L}}</a>{{end}} / {{if .ST}}<a href="search?q={{qhref "st:" .ST}}">{{.ST}}</a>{{end}} / {{if .C}}<a href="search?q={{qhref "c:" .C}}">{{.C}}</a>{{end}} / {{if .OU}}<a href="search?q={{qhref "ou:" .OU}}">{{.OU}}</a>{{end}}</td></tr>
 <tr><th>email_address</th><td>{{.Email}}</td></tr>
-<tr><th>names (hostnames)</th><td><pre>{{.NamesPretty}}</pre></td></tr>
+{{if .Names}}<tr><th>names (hostnames)</th><td>{{range .Names}}<a href="search?q={{qhref "" .}}">{{.}}</a> {{end}}</td></tr>{{else}}<tr><th>names (hostnames)</th><td><pre>{{.NamesPretty}}</pre></td></tr>{{end}}
 <tr><th>subject_alt_name (raw)</th><td><pre>{{.SAN}}</pre></td></tr>
-<tr><th>serial_number</th><td>{{.Serial}}</td></tr>
+<tr><th>serial_number</th><td>{{if .Serial}}<a href="search?q={{qhref "serial:" .Serial}}">{{.Serial}}</a>{{end}}</td></tr>
 <tr><th>fingerprint (sha256)</th><td>{{.Fingerprint}}</td></tr>
 <tr><th>signature_algorithm</th><td>{{.SigAlg}}</td></tr>
-<tr><th>authority_key_identifier</th><td>{{.AKI}}</td></tr>
-<tr><th>subject_key_identifier</th><td>{{.SKI}}</td></tr>
+<tr><th>authority_key_identifier</th><td>{{if .AKI}}<a href="search?q={{qhref "aki:" .AKI}}">{{.AKI}}</a> <span class="hint">(certs from this CA key)</span>{{end}}</td></tr>
+<tr><th>subject_key_identifier</th><td>{{if .SKI}}<a href="search?q={{qhref "ski:" .SKI}}">{{.SKI}}</a> <span class="hint">(reissues on this key)</span>{{end}}</td></tr>
 <tr><th>authority_info_access</th><td><pre>{{.AIA}}</pre></td></tr>
 <tr><th>key_usage</th><td>{{.KU}}</td></tr>
 <tr><th>extended_key_usage</th><td>{{.EKU}}</td></tr>
 <tr><th>basic_constraints</th><td>{{.BC}}</td></tr>
 <tr><th>certificate_policies</th><td>{{.CP}}</td></tr>
 <tr><th>scts</th><td><pre>{{.SCT}}</pre></td></tr>
-<tr><th>tld / root_domain</th><td>{{.TLD}} / {{.RootDomain}}</td></tr>
+<tr><th>tld / root_domain</th><td>{{.TLD}} / {{if .RootDomain}}<a href="search?q={{qhref "" .RootDomain}}">{{.RootDomain}}</a>{{end}}</td></tr>
 <tr><th>cert_link</th><td><a href="{{.CertLink}}">{{.CertLink}}</a></td></tr>
-<tr><th>issuer</th><td>{{if .Issuer}}{{.Issuer}}{{else}}<span class="hint">not recorded (pre-column row)</span>{{end}}</td></tr>
+<tr><th>issuer</th><td>{{if .Issuer}}<a href="search?q={{qhref "issuer:" .Issuer}}">{{.Issuer}}</a>{{else}}<span class="hint">not recorded (pre-column row)</span>{{end}}</td></tr>
 </table></div>
-<div id="enrich"><p class="hint">fetching full certificate from the log&hellip;</p></div>
+{{end}}
+<div id="enrich"><p class="hint"><span class="spin"></span>fetching full certificate from the log&hellip;</p></div>
 <script>
 (function(){
-var u=new URL(location),m=u.pathname.match(/\/cert\/(\d+)/);
+var u=new URL(location),m=u.pathname.match(/\/cert\/(\d+)(?:\/([0-9A-Fa-f]{40}|[0-9A-Fa-f]{64}))?/);
 if(!m)return;
-fetch('certentry?idx='+m[1]).then(function(r){return r.json()}).then(function(d){
+fetch('certentry?idx='+m[1]+(m[2]?'&fp='+m[2]:'')).then(function(r){return r.json()}).then(function(d){
 var e=document.getElementById('enrich');
 if(d.error){e.innerHTML='<p class="hint">log enrichment unavailable: '+esc(d.error)+'</p>';return}
 var h='<h4>from log entry</h4><div class="tw"><table>';
@@ -1064,7 +1106,6 @@ if(d.public_key)h+='<tr><th>public key</th><td>'+esc(d.public_key)+'</td></tr>';
 if(d.chain_length)h+='<tr><th>chain length</th><td>'+d.chain_length+'</td></tr>';
 if(d.ips&&d.ips.length)h+='<tr><th>ip sans</th><td>'+esc(d.ips.join(', '))+'</td></tr>';
 if(d.emails&&d.emails.length)h+='<tr><th>email sans</th><td>'+esc(d.emails.join(', '))+'</td></tr>';
-if(d.source_url)h+='<tr><th>log entry</th><td><a href="'+esc(d.source_url)+'">'+esc(d.source_url)+'</a></td></tr>';
 h+='</table></div>';
 e.innerHTML=h;
 }).catch(function(){var e=document.getElementById('enrich');if(e)e.innerHTML=''});
@@ -1424,7 +1465,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 	}
 	args = append(args, *flagLimit+1)
 
-	const cols = `cert_index, timestamp, not_before, not_after, cn, domain, serial_number, o, hostnames, issuer, authority_key_identifier`
+	const cols = `cert_index, timestamp, not_before, not_after, cn, domain, serial_number, o, hostnames, issuer, authority_key_identifier, fingerprint`
 	// dedup=pre (and dedup=1) collapses precert/leaf pairs: they share
 	// serial + signing key, so the first row per (serial, aki) wins.
 	// Best-effort across pages - siblings can straddle a page boundary.
@@ -1437,7 +1478,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 		for rows.Next() {
 			var rw row
 			if err := rows.Scan(&rw.Index, &rw.Seen, &rw.NotBefore, &rw.NotAfter,
-				&rw.CN, &rw.Domain, &rw.Serial, &rw.O, &rw.Hostnames, &rw.Issuer, &rw.AKI); err != nil {
+				&rw.CN, &rw.Domain, &rw.Serial, &rw.O, &rw.Hostnames, &rw.Issuer, &rw.AKI, &rw.Fingerprint); err != nil {
 				qErr = "scan: " + err.Error()
 				return
 			}
@@ -1636,7 +1677,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 			}
 		}
 		wcArgs = append(wcArgs, *flagLimit+1)
-		const cols = `cert_index, timestamp, not_before, not_after, cn, domain, serial_number, o, hostnames, issuer, authority_key_identifier`
+		const cols = `cert_index, timestamp, not_before, not_after, cn, domain, serial_number, o, hostnames, issuer, authority_key_identifier, fingerprint`
 		rows, err := chConn.Query(qctx,
 			`SELECT `+cols+` FROM `+flagDBOr()+`.`+flagTableOr()+
 				` WHERE `+wcWhere+` ORDER BY cert_index, domain LIMIT ?`, wcArgs...)
@@ -2094,6 +2135,13 @@ func indexHandler(w http.ResponseWriter, r *http.Request) {
 
 func certHandler(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/cert/")
+	var fpPath string
+	if i := strings.IndexByte(idStr, '/'); i >= 0 {
+		// /cert/<idx>/<fp-hex> - the rest form of the composite key:
+		// idx narrows the lookup, fp pins the exact certificate
+		fpPath = idStr[i+1:]
+		idStr = idStr[:i]
+	}
 	n, err := strconv.ParseUint(idStr, 10, 64)
 	p := struct {
 		resultPage
@@ -2102,9 +2150,11 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 		NotBefore, NotAfter                           uint64
 		CN, O, L, ST, C, OU, Email                    string
 		NamesPretty, SAN, Serial, Fingerprint, SigAlg string
+		Names                                         []string
 		AKI, SKI, AIA, KU, EKU, BC, CP, SCT           string
 		TLD, RootDomain, CertLink                     string
 		Issuer                                        string
+		Candidates                                    []struct{ Fp, CN, Domains string }
 	}{resultPage: resultPage{Base: base}}
 	if err != nil {
 		p.Err = "bad cert index"
@@ -2117,8 +2167,45 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 		cn, o, l, st, c, ou, email, hn, san, ser, fp, alg, aki, ski, aia, ku, eku, bc, cp, sct, tld, rd, cl string
 	)
 	pw := idxPred(n)
+	fpParam := r.URL.Query().Get("fp")
+	if fpPath != "" {
+		// stored fingerprints are 20-byte colon-hex (40 chars clean);
+		// accept full sha256 length too for forward compatibility
+		if norm := fpColonForm(fpPath); norm != "" {
+			fpParam = norm
+		}
+	}
 	qctx, qcancel := context.WithTimeout(r.Context(), *flagQTimeout)
 	defer qcancel()
+	if fpParam != "" {
+		// fingerprinted links are unambiguous: cert_index collides across logs
+		// (it is the per-log entry number), fp pins the exact certificate
+		pw.where += ` AND fingerprint = ?`
+		pw.args = append(pw.args, fpParam)
+	} else {
+		// bare-index link: count colliding certificates first. The scan is
+		// narrow (certs_idx domain preseek), so uniqExact is cheap.
+		var nfp uint64
+		chConn.QueryRow(qctx, `SELECT uniqExact(fingerprint) FROM `+flagDBOr()+`.`+flagTableOr()+` WHERE `+pw.where, pw.args...).Scan(&nfp)
+		if nfp > 1 {
+			rows, qerr := chConn.Query(qctx, `SELECT fingerprint, any(cn), groupArrayDistinct(domain) FROM `+flagDBOr()+`.`+flagTableOr()+` WHERE `+pw.where+` GROUP BY fingerprint LIMIT 20`, pw.args...)
+			if qerr == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var c struct {
+						Fp, CN, Domains string
+					}
+					var doms []string
+					if err := rows.Scan(&c.Fp, &c.CN, &doms); err == nil {
+						c.Domains = strings.Join(doms, " ")
+						p.Candidates = append(p.Candidates, c)
+					}
+				}
+			}
+			certTpl.Execute(w, p)
+			return
+		}
+	}
 	row := chConn.QueryRow(qctx,
 		`SELECT cert_index, timestamp, not_before, not_after, cn, o, l, st, c, ou,
 		        email_address, hostnames, subject_alt_name, serial_number, fingerprint,
@@ -2139,6 +2226,7 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 	var names []string
 	if json.Unmarshal([]byte(hn), &names) == nil {
 		p.NamesPretty = strings.Join(names, "\n")
+		p.Names = names
 	} else {
 		p.NamesPretty = hn
 	}

@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 
 	"sync"
 	"time"
@@ -42,8 +41,8 @@ type certEntry struct {
 
 var ceCache = struct {
 	sync.Mutex
-	m map[uint64]*certEntry
-}{m: map[uint64]*certEntry{}}
+	m map[string]*certEntry
+}{m: map[string]*certEntry{}}
 
 // getEntriesResp mirrors the RFC6962 get-entries response shape.
 type getEntriesResp struct {
@@ -60,34 +59,54 @@ func certEntryHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(certEntry{Err: "bad idx"})
 		return
 	}
+	fp := r.URL.Query().Get("fp")
 
+	key := fmt.Sprintf("%d|%s", idx, fp)
 	ceCache.Lock()
-	if ce, ok := ceCache.m[idx]; ok {
+	if ce, ok := ceCache.m[key]; ok {
 		ceCache.Unlock()
 		json.NewEncoder(w).Encode(ce)
 		return
 	}
 	ceCache.Unlock()
 
-	ce := fetchCertEntry(r.Context(), idx)
-	ceCache.Lock()
-	if len(ceCache.m) > 512 { // crude cap - drop everything, it refills
-		ceCache.m = map[uint64]*certEntry{}
+	ce := fetchCertEntry(r.Context(), idx, fp)
+	// only successful results are cached: cert data is immutable so hits never
+	// expire, but failures (timeouts under load, a log being down) are
+	// transient - caching them permanently poisoned every first-hit cert
+	if ce.Err == "" {
+		ceCache.Lock()
+		if len(ceCache.m) > 512 { // crude cap - drop everything, it refills
+			ceCache.m = map[string]*certEntry{}
+		}
+		ceCache.m[key] = ce
+		ceCache.Unlock()
 	}
-	ceCache.m[idx] = ce
-	ceCache.Unlock()
 	json.NewEncoder(w).Encode(ce)
 }
 
-func fetchCertEntry(ctx context.Context, idx uint64) *certEntry {
+func fetchCertEntry(ctx context.Context, idx uint64, fp string) *certEntry {
 	ce := &certEntry{}
 	qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var link string
+	// fp disambiguates: cert_index is per-log, so collisions across logs are
+	// common and the wrong victim's cert_link would fetch the wrong cert
+	where := idxPred(idx).where
+	args := idxPred(idx).args
+	if fp != "" {
+		// the js passes the colonless path form; stored fingerprints are
+		// uppercase colon-separated - normalize or nothing ever matches
+		fp = fpColonForm(fp)
+		if fp == "" {
+			ce.Err = "malformed fp"
+			return ce
+		}
+		where += ` AND fingerprint = ?`
+		args = append(args, fp)
+	}
 	row := chConn.QueryRow(qctx,
-		// idx is uint64 parsed from the request - inlining is injection-safe and avoids
-		// the ? placeholder, which breaks against CH 26 server-side parameter binding
-		`SELECT cert_link FROM `+flagDBOr()+`.`+flagTableOr()+` WHERE cert_index = `+strconv.FormatUint(idx, 10)+` AND cert_link != '' LIMIT 1`)
+		`SELECT cert_link FROM `+flagDBOr()+`.`+flagTableOr()+` WHERE `+where+` AND cert_link != '' LIMIT 1`, args...)
 	if err := row.Scan(&link); err != nil {
 		ce.Err = "no cert_link - tiled-log entries do not carry one"
 		return ce
