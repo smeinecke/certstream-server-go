@@ -1,0 +1,12 @@
+{
+  "name": "certstream-server-go-ui",
+  "private": true,
+  "scripts": {
+    "ui:build": "unocss \"cmd/ctsearch/**/*.go\" \"!cmd/ctsearch/**/*_test.go\" -o cmd/ctsearch/static/app.css --preflights --minify",
+    "ui:watch": "unocss \"cmd/ctsearch/**/*.go\" \"!cmd/ctsearch/**/*_test.go\" -o cmd/ctsearch/static/app.css --preflights --minify --watch"
+  },
+  "devDependencies": {
+    "@unocss/cli": "66.13.0",
+    "@unocss/preset-wind3": "66.13.0"
+  }
+}

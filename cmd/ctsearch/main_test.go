@@ -203,7 +203,7 @@ func TestHlTermsAndText(t *testing.T) {
 	}
 	// escaping is kept, matches are case-insensitive and marked
 	out := string(hlText("x<FOO.bar", []string{"foo."}))
-	if out != "x&lt;<mark>FOO.</mark>bar" {
+	if !strings.Contains(out, "x&lt;<mark class=") || !strings.Contains(out, ">FOO.</mark>bar") {
 		t.Fatalf("out = %q", out)
 	}
 }
@@ -411,7 +411,7 @@ func TestHeadFootTemplatesExecuteWithBothStructs(t *testing.T) {
 	if err := footTpl.Execute(&b, footData{}); err != nil {
 		t.Fatalf("footTpl zero footData: %v", err)
 	}
-	if !strings.Contains(b.String(), "</p>") {
+	if !strings.HasSuffix(strings.TrimSpace(b.String()), "</div>") {
 		t.Fatal("footTpl output truncated")
 	}
 }
@@ -680,7 +680,7 @@ func TestLogsHandler(t *testing.T) {
 	// operator/sth caches are injected, positions come from a temp
 	// recovery file, crawler state from a temp dir
 	dir := t.TempDir()
-	idx := `{"log.test.example/op2026": 800, "dead.example.net/x": 5}`
+	idx := `{"log.test.example/op2026": 800, "dead.example.net/x": 5, "zero.test.example/z": 0}`
 	if err := os.WriteFile(dir+"/ct_index.json", []byte(idx), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -700,7 +700,7 @@ func TestLogsHandler(t *testing.T) {
 
 	opCache.Lock()
 	opCache.at = time.Now()
-	opCache.ursl = map[string]string{"log.test.example/op2026": "TestOp"}
+	opCache.ursl = map[string]logMeta{"log.test.example/op2026": {op: "TestOp", desc: "TestOp testlog2026"}}
 	opCache.Unlock()
 	t.Cleanup(func() {
 		opCache.Lock()
@@ -710,7 +710,7 @@ func TestLogsHandler(t *testing.T) {
 	})
 	sthCache.Lock()
 	sthCache.at = time.Now()
-	sthCache.entries = map[string]uint64{"log.test.example/op2026": 1000}
+	sthCache.entries = map[string]uint64{"log.test.example/op2026": 1000, "zero.test.example/z": 1000}
 	sthCache.errs = map[string]string{"dead.example.net/x": "no get-sth/checkpoint response"}
 	sthCache.Unlock()
 	t.Cleanup(func() {
@@ -732,8 +732,8 @@ func TestLogsHandler(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(entries) != 2 {
-		t.Fatalf("%d entries, want 2", len(entries))
+	if len(entries) != 3 {
+		t.Fatalf("%d entries, want 3", len(entries))
 	}
 	// dead log sorts within its group by lag/health; find entries by URL
 	byURL := map[string]logEntry{}
@@ -757,12 +757,25 @@ func TestLogsHandler(t *testing.T) {
 	if live.TrueCov != "90.0%" {
 		t.Errorf("true coverage %q, want 90.0%%", live.TrueCov)
 	}
+	if live.CoveragePct == nil || *live.CoveragePct != 80.0 {
+		t.Errorf("coverage pct %v, want numeric 80.0", live.CoveragePct)
+	}
+	if live.TrueCovPct == nil || *live.TrueCovPct != 90.0 {
+		t.Errorf("true coverage pct %v, want numeric 90.0", live.TrueCovPct)
+	}
+	zero := byURL["zero.test.example/z"]
+	if zero.CoveragePct == nil || *zero.CoveragePct != 0 {
+		t.Errorf("measured zero coverage missing or wrong: %v", zero.CoveragePct)
+	}
 	dead := byURL["dead.example.net/x"]
 	if dead.TreeSize != 0 {
 		t.Errorf("dead log tree size %d, want 0", dead.TreeSize)
 	}
 	if dead.ProbeErr == "" {
 		t.Error("dead log should carry the probe error")
+	}
+	if dead.CoveragePct != nil || dead.TrueCovPct != nil {
+		t.Error("failed probe must not publish numeric coverage")
 	}
 
 	// missing recovery file renders the no-data page, not an error

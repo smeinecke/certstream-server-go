@@ -59,6 +59,23 @@ their dependency is missing - a green run is never a silently-skipped one:
   cert enrichment, the pagination cursor stack and watch mode in a real
   browser. Implies the integration harness.
 
+## ctsearch UI assets
+
+The ctsearch interface uses UnoCSS as a compile-time utility CSS generator.
+Normal Go, Docker, and release builds do not need Node: the generated
+`cmd/ctsearch/static/app.css` is committed and embedded into the binary.
+
+When changing utility classes in `cmd/ctsearch` templates, regenerate and
+commit the stylesheet with the locked npm dependencies:
+
+```sh
+npm ci
+npm run ui:build
+```
+
+`npm run ui:watch` rebuilds while editing. CI verifies that the committed
+stylesheet is fresh.
+
 ## Connecting
 
 certstream-server-go offers multiple endpoints to connect to.

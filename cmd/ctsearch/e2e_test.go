@@ -235,3 +235,43 @@ func TestE2EWatchMode(t *testing.T) {
 		t.Errorf("watch row missing cert link: %.120q", row)
 	}
 }
+
+// TestE2EThemePersistence exercises the no-flash theme script, manual toggle,
+// computed stylesheet colors, and persistence across navigation.
+func TestE2EThemePersistence(t *testing.T) {
+	requireE2E(t)
+	srv := serveMux(t)
+	bctx, bcancel := newBrowser(t)
+	defer bcancel()
+
+	navigate(t, bctx, srv.URL+"/")
+	waitJS(t, bctx, `document.readyState==='complete'`, 10*time.Second, "index load")
+	beforeBG := evalStr(t, bctx, `getComputedStyle(document.body).backgroundColor`)
+	beforeClass := evalStr(t, bctx, `document.documentElement.className`)
+	after := evalStr(t, bctx, `(function(){document.querySelector('button[onclick="toggleCtTheme()"]').click();return document.documentElement.className+'|'+localStorage.getItem('ctsearch-theme')})()`)
+	if !strings.Contains(after, "|") {
+		t.Fatalf("theme toggle did not persist: %q", after)
+	}
+	parts := strings.Split(after, "|")
+	if len(parts) != 2 || parts[0] == beforeClass {
+		t.Fatalf("theme class did not change: before %q after %q", beforeClass, after)
+	}
+	afterBG := evalStr(t, bctx, `getComputedStyle(document.body).backgroundColor`)
+	if afterBG == beforeBG {
+		t.Fatalf("computed body background did not change: %q", beforeBG)
+	}
+	navigate(t, bctx, srv.URL+"/stats")
+	waitJS(t, bctx, `document.readyState==='complete'`, 10*time.Second, "stats load")
+	persistedClass := evalStr(t, bctx, `document.documentElement.className`)
+	persistedLabel := evalStr(t, bctx, `document.querySelector('[data-theme-label]').textContent`)
+	if persistedClass != parts[0] {
+		t.Fatalf("theme class %q did not persist across navigation, got %q", parts[0], persistedClass)
+	}
+	wantLabel := "Light"
+	if parts[0] == "dark" {
+		wantLabel = "Dark"
+	}
+	if persistedLabel != wantLabel {
+		t.Fatalf("theme label %q, want %q", persistedLabel, wantLabel)
+	}
+}

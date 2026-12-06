@@ -3,7 +3,7 @@ openapi: 3.1.0
 info:
   title: ctsearch
   version: "1.0.0"
-  summary: crt.sh-style certificate transparency search over ClickHouse
+  summary: crt.sh-style certificate transparency search
   description: |
     Search interface over the certstream.certs table - one row per
     (certificate, SAN name) pair, populated from CT log ingestion by
@@ -74,7 +74,7 @@ paths:
         **Query grammar** (value of `q`, case-insensitive prefixes,
         domain literals lowercased):
 
-        | Syntax | Semantics | ClickHouse path |
+        | Syntax | Semantics | Query path |
         |--------|-----------|-----------------|
         | `example.com` | name + all subdomains | `certs_dom` domain_rev scope |
         | `%.example.com`, `*.example.com` | subdomains only | `certs_dom` prefix seek |
@@ -347,9 +347,10 @@ paths:
         (probed via RFC6962 `get-sth` or static-CT `checkpoint`, cached
         5min, concurrency-limited, failures tolerated per-log).
 
-        Columns: log, position, tree size, lag (tree_size - position),
-        coverage %. Sorted by lag descending - ingestion stalls surface
-        at top. Auto-refreshes every 60s. `?output=json` returns the
+        Columns: operator, log, position, tree size, lag (tree_size -
+        position, floored at zero), monitor coverage and true coverage.
+        Rows group by operator with successful probes first and descending
+        lag inside each group. Auto-refreshes every 60s. `?output=json` returns the
         rows as a JSON array. A missing/unreadable ct_index file renders
         a no-data page (positions come from `-ct-index-file`, default
         `/var/lib/certstream/ct_index.json`).
@@ -365,11 +366,16 @@ paths:
                 items:
                   type: object
                   properties:
+                    operator:  { type: string, description: CT operator name when resolvable from the public log list }
                     url:       { type: string }
                     position:  { type: integer, format: uint64 }
                     tree_size: { type: integer, format: uint64 }
-                    lag:       { type: integer }
-                    coverage:  { type: string }
+                    lag:       { type: integer, description: tree_size-position, floored at zero when a checkpoint trails the monitor }
+                    coverage:  { type: string, description: legacy one-decimal monitor percentage string }
+                    coverage_pct: { type: number, description: numeric monitor position/tree_size*100; may exceed 100 when a checkpoint trails the monitor; omitted when unavailable }
+                    true_coverage: { type: string, description: legacy one-decimal union of monitor tail and crawler ranges }
+                    true_coverage_pct: { type: number, description: numeric true-coverage percentage; omitted when unavailable }
+                    probe_error: { type: string, description: per-log tree-size probe failure }
 
   /stats:
     get:
@@ -377,13 +383,18 @@ paths:
       summary: Dataset summary
       description: >
         One-shot statistics built from cheap queries only: total cert
-        count, on-disk size and part count from `system.parts`, the
+        count, on-disk size and part count from storage metadata, the
         freshest cert_index from `certs_idx`, the newest row's insert
-        timestamp, an ingest-rate estimate derived from the wall-clock
-        span of the newest 5M cert_index values, and issuer coverage
-        totals from `certstream.issuer_stats` (refreshed by a manual
-        GROUP BY, not live). `?output=json` or a JSON Accept header
-        returns the object below.
+        timestamp, ingest-rate estimates for 15-minute, 1-hour and 24-hour
+        windows from recently modified small active parts, per-table storage
+        distribution for ctsearch-owned tables, local recovery-file metadata,
+        and issuer coverage totals from `certstream.issuer_stats` (refreshed
+        by a manual GROUP BY, not live). The ingest rates are estimates:
+        merges can inflate them and batching can lag them. `storage_bytes`
+        and `active_parts` remain scoped to the configured main certificate
+        table; `total_storage_bytes` is the sum across the in-scope ctsearch
+        tables. Optional fields are absent when their metadata source is
+        unavailable. `?output=json` or a JSON Accept header returns the object below.
       parameters:
         - name: output
           in: query
@@ -445,6 +456,7 @@ components:
         aki:        { type: string, description: "authority key id `keyid:aa:bb:..`, empty when the issuer cert was never fetched" }
         aia_url:    { type: string, description: AIA caIssuers URL the issuer cert came from }
         leafs:      { type: integer, format: uint64, description: certs carrying this issuer DN }
+        share_pct:  { type: number, description: "stats top_issuers only: issuer leafs / all issued leafs * 100" }
         first_seen: { type: string, format: date-time }
         last_seen:  { type: string, format: date-time }
     Stats:
@@ -456,11 +468,29 @@ components:
         active_parts:        { type: integer, format: uint64 }
         max_cert_index:      { type: integer, format: uint64 }
         last_seen:           { type: string, format: date-time }
-        ingest_rows_per_min: { type: number, description: estimate from the newest 5M cert_index delta }
+        ingest_rows_per_min: { type: number, description: legacy alias of the 15-minute small-parts estimate }
+        ingest_rows_per_min_15m: { type: number, description: rows in active main-table parts with at most 2M rows modified in 15 minutes, divided by 15 }
+        ingest_rows_per_min_1h: { type: number, description: same small-parts estimate over 1 hour, divided by 60 }
+        ingest_rows_per_min_24h: { type: number, description: same small-parts estimate over 24 hours, divided by 1440 }
         issuer_dns:          { type: integer, format: uint64, description: distinct issuer DNs recorded }
         issued_leafs:        { type: integer, format: uint64, description: certs with a non-empty issuer DN }
         issuer_coverage:     { type: number, description: "issued_leafs / total_certs * 100" }
-        top_issuers:         { type: array, items: { $ref: "#/components/schemas/CaIssuer" } }
+        top_issuers:         { type: array, items: { $ref: "#/components/schemas/CaIssuer" }, description: grouped issuer rows; share_pct is issuer leafs / all issued leafs * 100 }
+        total_storage_bytes: { type: integer, format: uint64, description: sum of bytes_on_disk across in-scope ctsearch tables }
+        monitored_log_count: { type: integer, description: keys in the valid decoded recovery-file position map; absent when unavailable }
+        recovery_file_age_seconds: { type: integer, format: int64, description: age of the recovery snapshot file; absent when unavailable }
+        table_storage:
+          type: array
+          description: active-part storage for the configured certificate/index/domain tables plus ctsearch issuer and dom_stats storage tables; null when the metadata query fails
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              rows: { type: integer, format: uint64 }
+              active_parts: { type: integer, format: uint64 }
+              bytes_on_disk: { type: integer, format: uint64, description: on-disk bytes used for total and share }
+              data_compressed_bytes: { type: integer, format: uint64, description: compressed data bytes distinct from on-disk allocation }
+              share_pct: { type: number, description: bytes_on_disk / total_storage_bytes * 100 }
     SSEEvents:
       type: object
       description: |

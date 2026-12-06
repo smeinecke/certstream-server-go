@@ -36,3 +36,5 @@ ct_index.json
 certcrawler
 certcrawler-static
 tmpipproxy
+
+node_modules/

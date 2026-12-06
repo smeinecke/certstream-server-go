@@ -508,7 +508,7 @@ func TestIntegrationPivotFollowThrough(t *testing.T) {
 			t.Fatalf("pivot href %q unparsable: %v", p.href, err)
 		}
 		res := getHTML(t, srv, u.String())
-		if strings.Contains(res, `class="err"`) {
+		if strings.Contains(res, `class="err"`) || strings.Contains(res, `class="err `) {
 			t.Errorf("pivot %q result page shows error", p.q)
 		}
 		if len(certLinks(t, res)) == 0 {
@@ -627,7 +627,7 @@ func TestIntegrationHosts(t *testing.T) {
 	assertInventory := func(t *testing.T, phase string) {
 		t.Helper()
 		htmlStr := getHTML(t, srv, searchHref(url.Values{"q": {"hosts:hosts.example.com"}}))
-		if strings.Contains(htmlStr, `class="err"`) {
+		if strings.Contains(htmlStr, `class="err"`) || strings.Contains(htmlStr, `class="err `) {
 			t.Fatalf("%s: hosts query errored", phase)
 		}
 		for _, want := range []string{"hosts.example.com", "a.hosts.example.com", "b.hosts.example.com", "x.y.hosts.example.com"} {
@@ -832,5 +832,83 @@ func TestIntegrationJSONConsistency(t *testing.T) {
 	na, _ := end["next_after"].(float64)
 	if fmt.Sprint(uint64(na)) != htmlAfter {
 		t.Errorf("cursor mismatch: HTML after=%s NDJSON next_after=%v", htmlAfter, end["next_after"])
+	}
+}
+
+func TestIntegrationStatsContract(t *testing.T) {
+	requireIntegration(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := integConn.Exec(ctx, `INSERT INTO certstream.issuer_stats
+		(name, leafs, first_seen, last_seen, to_index, to_ts) VALUES
+		('/C=US/O=Lets Encrypt/CN=R11', 3, now64(3), now64(3), 0, now64(3)),
+		('/CN=Other Test CA', 1, now64(3), now64(3), 0, now64(3))`); err != nil {
+		t.Fatalf("insert issuer stats: %v", err)
+	}
+
+	dir := t.TempDir()
+	idxPath := dir + "/ct_index.json"
+	if err := os.WriteFile(idxPath, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldIdx := *flagCTIndex
+	*flagCTIndex = idxPath
+	t.Cleanup(func() { *flagCTIndex = oldIdx })
+
+	srv := serveMux(t)
+	resp, err := http.Get(srv.URL + "/stats?output=json")
+	if err != nil {
+		t.Fatalf("stats get: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("stats status %d: %.300s", resp.StatusCode, body)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("stats json: %v\n%s", err, body)
+	}
+	for _, key := range []string{"ingest_rows_per_min_15m", "ingest_rows_per_min_1h", "ingest_rows_per_min_24h", "table_storage", "total_storage_bytes", "monitored_log_count", "recovery_file_age_seconds"} {
+		if _, ok := raw[key]; !ok {
+			t.Errorf("stats json lacks %s: %s", key, body)
+		}
+	}
+	var st statsResponse
+	if err := json.Unmarshal(body, &st); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if st.TotalCerts == 0 || st.StorageBytes == 0 || st.ActiveParts == 0 {
+		t.Errorf("legacy stats empty: %+v", st)
+	}
+	if st.IngestPerMin <= 0 || st.Ingest15m == nil || *st.Ingest15m != st.IngestPerMin {
+		t.Errorf("ingest alias/windows inconsistent: legacy=%v 15m=%v", st.IngestPerMin, st.Ingest15m)
+	}
+	if st.TotalStorageBytes == nil || *st.TotalStorageBytes < st.StorageBytes {
+		t.Errorf("total storage %v does not cover main-table storage %d", st.TotalStorageBytes, st.StorageBytes)
+	}
+	found := map[string]bool{}
+	for _, ts := range st.TableStorage {
+		found[ts.Name] = true
+		if ts.Name == "certs" && (ts.BytesOnDisk != st.StorageBytes || ts.ActiveParts != st.ActiveParts) {
+			t.Errorf("main table group mismatch: %+v vs %d/%d", ts, st.StorageBytes, st.ActiveParts)
+		}
+	}
+	for _, name := range []string{"certs", "certs_idx", "certs_dom", "issuer_stats", "dom_stats"} {
+		if !found[name] {
+			t.Errorf("table_storage lacks %s: %+v", name, st.TableStorage)
+		}
+	}
+	if st.MonitoredLogCount == nil || *st.MonitoredLogCount != 0 {
+		t.Errorf("valid empty recovery map count %v, want present zero", st.MonitoredLogCount)
+	}
+	if st.RecoveryFileAgeSeconds == nil {
+		t.Error("recovery age missing for existing file")
+	}
+	if len(st.TopIssuers) == 0 {
+		t.Fatal("top issuers empty")
+	}
+	if st.TopIssuers[0].Leafs != 3 || st.TopIssuers[0].SharePct != 75 {
+		t.Errorf("top issuer leaf/share = %d/%.3f, want 3/75", st.TopIssuers[0].Leafs, st.TopIssuers[0].SharePct)
 	}
 }

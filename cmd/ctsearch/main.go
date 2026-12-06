@@ -12,7 +12,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -72,8 +71,12 @@ type formData struct {
 	Noexp       bool
 	Watch       bool
 	// Wc only carries a value on wildcard-fallback result pages; empty on
-	// plain pages - headTpl's cursor JS must tolerate both structs.
+	// plain pages - searchPanelTpl's cursor JS must tolerate both structs.
 	Wc string
+	// Compact renders the small header search box on non-search pages.
+	Compact bool
+	// Active marks the current primary navigation item.
+	Active string
 }
 
 type resultPage struct {
@@ -230,7 +233,7 @@ func hlText(s string, terms []string) template.HTML {
 	for i := 0; i < len(s); {
 		marked := marks[i]
 		if marked {
-			sb.WriteString("<mark>")
+			sb.WriteString(`<mark class="rounded bg-yellow-200 px-0.5 text-slate-950 dark:bg-yellow-500 dark:text-slate-950">`)
 		}
 		j := i
 		for j < len(s) && marks[j] == marked {
@@ -845,119 +848,6 @@ func isHex64(s string) bool {
 
 // --- http ------------------------------------------------------------------
 
-var headTpl = template.Must(template.New("head").Parse(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ct search</title>
-<style>
-body{font-family:monospace;font-size:13px;margin:2em auto;padding:0 12px;max-width:1400px;box-sizing:border-box}
-input[type=text]{width:50%;min-width:12em;font-family:monospace;font-size:14px;padding:4px;box-sizing:border-box}
-.tw{overflow-x:auto}
-table{border-collapse:collapse;width:100%;margin-top:1em}
-th,td{border:1px solid #999;padding:3px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
-th{background:#ddd}
-td.opcell{font-weight:bold;background:#e8e8f0;white-space:nowrap}
-tr:nth-child(even){background:#f4f4f4}
-a{color:#005}
-.err{color:#a00}
-.hint{color:#666}
-mark{background:#ffe066;padding:0 1px}
-td.idx{white-space:nowrap}
-#ld{margin:1em 0;padding:.5em .8em;background:#ffc;border:1px solid #cc6}
-.spin{display:inline-block;width:12px;height:12px;border:2px solid #999;
-border-top-color:#222;border-radius:50%;animation:sp .8s linear infinite;
-vertical-align:-2px;margin-right:.4em}
-@keyframes sp{to{transform:rotate(360deg)}}
-#help{display:none}
-#help:target{display:block;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:9}
-#help .box{max-width:640px;margin:8vh auto;background:#fff;border:1px solid #666;
-padding:1em 1.4em;max-height:80vh;overflow-y:auto;box-shadow:0 4px 18px #0005}
-#help h4{margin:.2em 0 .6em}
-#help table{border-collapse:collapse}
-#help td{border:0;border-bottom:1px solid #ddd;padding:2px 8px 2px 0}
-#help code{background:#eee;padding:0 3px;white-space:nowrap}
-</style>
-<base href="{{.Base}}"></head><body>
-<div id="help"><div class="box">
-<h4>query syntax <a href="#" onclick="location.hash='';return false" style="float:right;text-decoration:none" title="close">&times;</a></h4>
-<table>
-<tr><td><code>example.com</code></td><td>name + all subdomains</td></tr>
-<tr><td><code>%.example.com</code></td><td>subdomains only (any depth)</td></tr>
-<tr><td><code>% / *</code></td><td>wildcards anywhere: <code>foo%</code>, <code>%brand%</code>, <code>*.foo.*</code></td></tr>
-<tr><td><code>a.com b.com</code></td><td>AND terms - certs covering both names; quote values with spaces: <code>issuer:"Let's Encrypt"</code></td></tr>
-<tr><td><code>names:&lt;filter&gt;</code></td><td>distinct names matching a domain filter</td></tr>
-<tr><td><code>hosts:&lt;domain&gt;</code></td><td>per-hostname inventory: certs, first/last seen, last expiry (no dedup/noexp)</td></tr>
-<tr><td><code>domain:&lt;d&gt;</code></td><td>match the root_domain field (eTLD+1)</td></tr>
-<tr><td><code>issuer:&lt;ca&gt;</code></td><td>issuer DN substring (case-insensitive)</td></tr>
-<tr><td><code>aki: / ski:&lt;hex&gt;</code></td><td>authority / subject key id, any hex form</td></tr>
-<tr><td><code>eku:&lt;purpose&gt;</code></td><td>extended key usage: serverAuth, clientAuth, codeSigning, ...</td></tr>
-<tr><td><code>fp:&lt;sha256&gt;</code></td><td>fingerprint exact</td></tr>
-<tr><td><code>serial:&lt;n&gt;</code></td><td>serial number</td></tr>
-<tr><td><code>cn:&lt;name&gt;</code></td><td>subject CN exact</td></tr>
-<tr><td><code>idx:&lt;n&gt;</code> / <code>&lt;n&gt;</code></td><td>cert_index</td></tr>
-<tr><td><code>c: / o: / ou: / st: / l:</code></td><td>subject DN fields (c exact, rest substring)</td></tr>
-<tr><td><code>ca:</code></td><td>CA certs only (<code>ca:0</code> = leaf only)</td></tr>
-<tr><td><code>selfsigned:</code></td><td>issuer = subject</td></tr>
-<tr><td><code>wildcard:</code></td><td>SAN is itself a wildcard name (<code>*.x</code>) - filter, not a scope; combine <code>example.com wildcard:</code></td></tr>
-<tr><td><code>valid:</code></td><td>not_before &le; now &le; not_after</td></tr>
-<tr><td><code>exp&lt;30d / exp&gt;90d</code></td><td>expiry window (d/h/w or epoch)</td></tr>
-<tr><td><code>nb&lt;7d / nb&gt;30d</code></td><td>not_before window, same units</td></tr>
-</table>
-<p class="hint">
-checkboxes: <b>dedup</b> folds precert/leaf pairs (and names: to eTLD+1) &middot;
-<b>hide expired</b> drops not_after &lt; now.<br>
-params: <code>output=json</code> NDJSON &middot; <code>limit=n</code> &middot;
-<code>after=/afterd=</code> cursors &middot; <code>dedup=1</code> &middot; <code>noexp=1</code><br>
-<a href="ca">ca-issuers</a> &middot; <a href="stats">stats</a> &middot; <a href="logs">logs</a> &middot; <a href="openapi.yaml">api</a>
-</p>
-</div></div>
-<h3>ct search</h3>
-<form method="get" action="search">
-<input type="text" name="q" value="{{.Query}}" autofocus placeholder="example.com | %.example.com | issuer: | eku: | aki: | exp<30d ...">
-<input type="submit" value="Search">
-<label title="row searches: collapse precert/leaf pairs &#10;names: fold to registrable domains"><input type="checkbox" name="dedup" value="1"{{if .Dedup}} checked{{end}}> dedup</label>
-<label title="keep the stream open and append new matches as they are ingested (SSE only)"><input type="checkbox" name="watch" value="1"{{if .Watch}} checked{{end}}> watch</label>
-<label title="hide expired certificates"><input type="checkbox" name="noexp" value="1"{{if .Noexp}} checked{{end}}> hide expired</label>
-<a href="#help" onclick="location.hash='help';return false" title="query syntax">[?]</a>
-</form>
-<p class="hint">combine terms with spaces: <code>example.com issuer:encrypt eku:serverAuth exp&lt;30d</code></p>
-<script>
-// cursor stack for prev-page navigation - cursors are forward-only, so
-// each page's entry cursor is stashed under its page number, keyed by
-// path + query.
-(function(){
-var u=new URL(location),q=u.searchParams.get('q');if(!q)return;
-var p=parseInt(u.searchParams.get('page'))||1;
-var k='ctcur:'+location.pathname+'|'+q+'|'+(u.searchParams.get('dedup')||'')+'|'+(u.searchParams.get('wc')||'')+'|'+(u.searchParams.get('noexp')||''),st=[];
-try{st=JSON.parse(sessionStorage.getItem(k)||'[]')}catch(e){}
-st[p]={a:u.searchParams.get('after')||'0',d:u.searchParams.get('afterd')||''};
-st.length=p+1;
-try{sessionStorage.setItem(k,JSON.stringify(st))}catch(e){}
-})();
-function goPrev(){
-var u=new URL(location),q=u.searchParams.get('q'),p=parseInt(u.searchParams.get('page'))||1;
-if(p<=1)return false;
-var x='{{if .Dedup}}&dedup={{.Dedup}}{{end}}{{if .Noexp}}&noexp=1{{end}}{{if .Wc}}&wc={{.Wc}}{{end}}';
-var v='search?q='+encodeURIComponent(q)+x+'&page='+(p-1);
-if(p>2){
-var c=null;
-try{c=JSON.parse(sessionStorage.getItem('ctcur:'+location.pathname+'|'+q+'|'+(u.searchParams.get('dedup')||'')+'|'+(u.searchParams.get('wc')||'')+'|'+(u.searchParams.get('noexp')||''))||'[]')[p-1]}catch(e){}
-if(c&&(+c.a>0||c.d)){v+='&after='+c.a;if(c.d)v+='&afterd='+encodeURIComponent(c.d)}
-else{history.back();return false}
-}
-location.href=v;
-return false}
-</script><script>
-document.addEventListener('keydown',function(e){
-if(e.key=='/'&&!/input|textarea/i.test(document.activeElement.tagName)){
-e.preventDefault();var q=document.querySelector('input[type=text]');if(q)q.focus()}});
-</script>
-<p class="hint">try:
-<a href="search?q=example.com">example.com</a> &middot;
-<a href="search?q=%25.example.com">%.example.com</a> &middot;
-<a href="search?q=hosts%3Aexample.com">hosts:example.com</a> &middot;
-<a href="search?q=issuer%3Aencrypt+exp%3C30d">issuer:encrypt exp&lt;30d</a> &middot;
-<a href="search?q=wildcard%3A">wildcard:</a>
-</p>`))
-
 // issuerCN shortens an issuer DN for table display: the CN= component
 // if present, else the last non-empty DN component.
 func issuerCN(dn string) string {
@@ -972,20 +862,6 @@ func issuerCN(dn string) string {
 	parts := strings.Split(strings.Trim(dn, "/"), "/")
 	return parts[len(parts)-1]
 }
-
-var rowTpl = template.Must(template.New("row").Funcs(
-	template.FuncMap{"ts": tsFormat, "hl": hlText, "issuerCN": issuerCN, "fphex": fphex}).Parse(`<tr>
-<td class="idx"><a href="cert/{{.Index}}{{if .Fingerprint}}/{{fphex .Fingerprint}}{{end}}">{{.Index}}</a></td>
-<td>{{.Seen.Format "2006-01-02"}}</td>
-<td>{{ts .NotBefore}}</td>
-<td>{{ts .NotAfter}}</td>
-<td>{{hl .CN .Hl}}</td>
-<td>{{hl .Hostnames .Hl}}</td>
-<td>{{.Serial}}</td>
-<td>{{.O}}</td>
-<td class="hint">{{issuerCN .Issuer}}</td>
-</tr>
-`))
 
 // nameRow is one row of a names: result - a distinct domain with the
 // newest cert_index carrying it (linked to the cert page) and how many
@@ -1003,26 +879,11 @@ type nameRow struct {
 	Hl           []string  // literal fragments to <mark> in Domain/Example
 }
 
-var nameRowTpl = template.Must(template.New("nrow").Funcs(
-	template.FuncMap{"hl": hlText, "ts": tsFormat, "fphex": fphex}).Parse(`<tr>
-<td><a href="search?q={{.Domain}}">{{hl .Domain .Hl}}</a>{{if .Example}} <span class="hint">(e.g. {{hl .Example .Hl}})</span>{{end}}</td>
-<td class="idx"><a href="cert/{{.Index}}{{if .Fingerprint}}/{{fphex .Fingerprint}}{{end}}">{{.Index}}</a></td>
-<td>{{.Count}}</td>
-<td class="hint">{{.FirstSeen.Format "2006-01-02"}}</td>
-{{if .Hosts}}<td class="hint">{{.LastSeen.Format "2006-01-02"}}</td>
-<td class="hint">{{ts .LastNotAfter}}</td>
-{{end}}</tr>`))
-
 // footTpl interpolates query/cursor values raw: html/template applies
 // exactly one contextual URL escaping in query-parameter position.
 // Pre-encoding here (the old urlquery func) double-encoded every
 // operator query - %3A became %253A and pagination broke for any
 // query containing colons, spaces or other special characters.
-var footTpl = template.Must(template.New("foot").Parse(`<p>{{.Kind}}: {{.Count}} row(s){{if .HaveNext}}{{if .Names}} (display cap - more exist){{else}}+ (page limit){{end}}{{end}} in {{.Elapsed}} &middot; page {{.Page}}
-{{if .Wc}}<br>wildcard fallback: no exact matches - rows show coverage by <b>{{.Wc}}</b> (stored-name match, not proof of validity){{end}}
-{{if .PrevOK}}&nbsp; <a href="#" onclick="return goPrev()">&larr; prev</a>{{end}}
-{{if and .HaveNext (not .Names)}}&nbsp; <a href="search?q={{.Query}}{{if .NextAfter}}&amp;after={{.NextAfter}}{{end}}{{if .NextDom}}&amp;afterd={{.NextDom}}{{end}}&amp;page={{.NextPage}}{{if .Dedup}}&amp;dedup={{.Dedup}}{{end}}{{if .Noexp}}&amp;noexp=1{{end}}{{if .Wc}}&amp;wc={{.Wc}}{{end}}">next page &rarr;</a>{{end}}</p>`))
-
 // qhref builds a search href query value for a pivot link: prefix is the
 // query operator (or empty for a plain domain), val the term. Values with
 // whitespace are quoted so splitTerms keeps them as one term; embedded
@@ -1056,81 +917,6 @@ func qhref(prefix, val string) string {
 	}
 	return prefix + v
 }
-
-var certTpl = template.Must(template.New("cert").Funcs(
-	template.FuncMap{"ts": tsFormat, "qhref": qhref, "fphex": fphex}).Parse(`<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>cert {{.Index}}</title>
-<style>
-body{font-family:monospace;font-size:13px;margin:2em auto;padding:0 12px;max-width:1200px;box-sizing:border-box}
-.tw{overflow-x:auto}
-table{border-collapse:collapse;width:100%}
-th,td{border:1px solid #999;padding:3px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
-th{background:#ddd;width:220px}
-pre{white-space:pre-wrap;word-break:break-all;margin:0}
-.spin{display:inline-block;width:12px;height:12px;border:2px solid #999;
-border-top-color:#222;border-radius:50%;animation:sp .8s linear infinite;
-vertical-align:-2px;margin-right:.4em}
-@keyframes sp{to{transform:rotate(360deg)}}
-</style><base href="{{.Base}}"></head><body>
-<p><a href="">&larr; search</a></p>
-{{if .Err}}<p>{{.Err}}</p>{{else}}{{if .Candidates}}
-<h3>ambiguous cert_index {{.Index}}</h3>
-<p>cert_index is the per-log entry number, not a global id - this index is
-shared by {{len .Candidates}} different certificates from different logs.
-Pick the intended one; fingerprinted links are unambiguous:</p>
-<table>
-<tr><th>fingerprint</th><th>subject CN</th><th>names</th></tr>
-{{range .Candidates}}<tr><td><a href="cert/{{$.Index}}/{{fphex .Fp}}">{{.Fp}}</a></td><td>{{.CN}}</td><td>{{.Domains}}</td></tr>
-{{end}}</table>
-{{else}}
-<div class="tw"><table>
-<tr><th>cert_index</th><td>{{.Index}}</td></tr>
-<tr><th>seen (inserted)</th><td>{{.Seen}}</td></tr>
-<tr><th>not_before</th><td>{{ts .NotBefore}}</td></tr>
-<tr><th>not_after</th><td>{{ts .NotAfter}}</td></tr>
-<tr><th>subject CN</th><td>{{if .CN}}<a href="search?q={{qhref "cn:" .CN}}">{{.CN}}</a>{{end}}</td></tr>
-<tr><th>subject O / L / ST / C / OU</th><td>{{if .O}}<a href="search?q={{qhref "o:" .O}}">{{.O}}</a>{{end}} / {{if .L}}<a href="search?q={{qhref "l:" .L}}">{{.L}}</a>{{end}} / {{if .ST}}<a href="search?q={{qhref "st:" .ST}}">{{.ST}}</a>{{end}} / {{if .C}}<a href="search?q={{qhref "c:" .C}}">{{.C}}</a>{{end}} / {{if .OU}}<a href="search?q={{qhref "ou:" .OU}}">{{.OU}}</a>{{end}}</td></tr>
-<tr><th>email_address</th><td>{{.Email}}</td></tr>
-{{if .Names}}<tr><th>names (hostnames)</th><td>{{range .Names}}<a href="search?q={{qhref "" .}}">{{.}}</a> {{end}}</td></tr>{{else}}<tr><th>names (hostnames)</th><td><pre>{{.NamesPretty}}</pre></td></tr>{{end}}
-<tr><th>subject_alt_name (raw)</th><td><pre>{{.SAN}}</pre></td></tr>
-<tr><th>serial_number</th><td>{{if .Serial}}<a href="search?q={{qhref "serial:" .Serial}}">{{.Serial}}</a>{{end}}</td></tr>
-<tr><th>fingerprint (sha256)</th><td>{{.Fingerprint}}</td></tr>
-<tr><th>signature_algorithm</th><td>{{.SigAlg}}</td></tr>
-<tr><th>authority_key_identifier</th><td>{{if .AKI}}<a href="search?q={{qhref "aki:" .AKI}}">{{.AKI}}</a> <span class="hint">(certs from this CA key)</span>{{end}}</td></tr>
-<tr><th>subject_key_identifier</th><td>{{if .SKI}}<a href="search?q={{qhref "ski:" .SKI}}">{{.SKI}}</a> <span class="hint">(reissues on this key)</span>{{end}}</td></tr>
-<tr><th>authority_info_access</th><td><pre>{{.AIA}}</pre></td></tr>
-<tr><th>key_usage</th><td>{{.KU}}</td></tr>
-<tr><th>extended_key_usage</th><td>{{.EKU}}</td></tr>
-<tr><th>basic_constraints</th><td>{{.BC}}</td></tr>
-<tr><th>certificate_policies</th><td>{{.CP}}</td></tr>
-<tr><th>scts</th><td><pre>{{.SCT}}</pre></td></tr>
-<tr><th>tld / root_domain</th><td>{{.TLD}} / {{if .RootDomain}}<a href="search?q={{qhref "" .RootDomain}}">{{.RootDomain}}</a>{{end}}</td></tr>
-<tr><th>cert_link</th><td><a href="{{.CertLink}}">{{.CertLink}}</a></td></tr>
-<tr><th>issuer</th><td>{{if .Issuer}}<a href="search?q={{qhref "issuer:" .Issuer}}">{{.Issuer}}</a>{{else}}<span class="hint">not recorded (pre-column row)</span>{{end}}</td></tr>
-</table></div>
-{{end}}
-<div id="enrich"><p class="hint"><span class="spin"></span>fetching full certificate from the log&hellip;</p></div>
-<script>
-(function(){
-var u=new URL(location),m=u.pathname.match(/\/cert\/(\d+)(?:\/([0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}))?/);
-if(!m)return;
-fetch('certentry?idx='+m[1]+(m[2]?'&fp='+m[2]:'')).then(function(r){return r.json()}).then(function(d){
-var e=document.getElementById('enrich');
-if(d.error){e.innerHTML='<p class="hint">log enrichment unavailable: '+esc(d.error)+'</p>';return}
-function tbl(rows){var t='<div class="tw"><table>';rows.forEach(function(r){
-t+='<tr><th>'+esc(r.k)+'</th><td>'+esc(r.v)+'</td></tr>'});return t+'</table></div>'}
-var h='<h4>from log entry'+(d.precert?' (precertificate)':'')+'</h4>';
-if(d.leaf)h+=tbl(d.leaf);
-if(d.chain&&d.chain.length){
-h+='<h4>chain ('+d.chain_length+' certificate'+(d.chain_length==1?'':'s')+')</h4>';
-d.chain.forEach(function(c,i){h+='<p class="hint">chain certificate '+(i+2)+'</p>'+tbl(c)})}
-e.innerHTML=h;
-}).catch(function(){var e=document.getElementById('enrich');if(e)e.innerHTML=''});
-function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML}
-})();
-</script>
-{{end}}
-</body></html>`))
 
 func tsFormat(v uint64) string {
 	if v == 0 {
@@ -1803,24 +1589,21 @@ type footData struct {
 func searchShell(w http.ResponseWriter, r *http.Request) {
 	q, _, _, _, _, pq, dedup, noexp := searchArgs(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	headTpl.Execute(w, formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp, Watch: r.URL.Query().Get("watch") == "1"})
+	fd := formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp, Watch: r.URL.Query().Get("watch") == "1", Active: "search"}
+	headTpl.Execute(w, fd)
+	searchPanelTpl.Execute(w, fd)
 	if q == "" {
-		io.WriteString(w, "</body></html>")
+		io.WriteString(w, pageClose)
 		return
 	}
-	fmt.Fprintf(w, "<p>%s:</p>\n", template.HTMLEscapeString(pq.kind))
-	header := `<tr><th>cert_index</th><th>seen</th><th>not_before</th><th>not_after</th>` +
-		"<th>cn</th><th>names</th><th>serial</th><th>subject O</th><th>issuer</th></tr>"
-	if pq.names {
-		header = `<tr><th>name</th><th>latest cert_index</th><th>rows</th><th>first seen</th></tr>`
-	}
-	if pq.hosts {
-		header = `<tr><th>name</th><th>latest cert_index</th><th>certs</th><th>first seen</th><th>last seen</th><th>last expiry</th></tr>`
-	}
-	io.WriteString(w, `<div id="ld"><span class="spin"></span>`+
-		`querying clickhouse&hellip; <span id="elt">0.0</span>s`+
-		` &mdash; <span id="st">starting</span></div>`+"\n"+
-		`<div class="tw" id="tw"><table>`+"\n"+header+"\n<tbody id=\"rt\"></tbody></table></div>\n"+
+	fmt.Fprintf(w, `<section class="ui-card overflow-hidden" aria-labelledby="results-title">
+<div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+<div><h2 id="results-title" class="text-xl font-black tracking-tight">Search results</h2><p class="mt-1 text-sm ui-muted">%s</p></div>
+<span class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-sm font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">streaming live</span>
+</div>
+`, template.HTMLEscapeString(pq.kind))
+	io.WriteString(w, `<div id="ld" class="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-blue-50/70 px-5 py-3 text-sm font-semibold text-blue-950 dark:border-slate-800 dark:bg-blue-950/30 dark:text-blue-100"><span class="spin"></span>querying&hellip; <span id="elt" class="font-mono">0.0</span>s &mdash; <span id="st">starting</span></div>`+"\n"+
+		`<div class="tw overflow-x-auto" id="tw"><table class="ui-table min-w-[72rem]">`+"\n"+resultTableHeader(pq)+"\n"+`<tbody id="rt"></tbody></table></div></section>`+"\n"+
 		`<script>var _t0=Date.now(),_tm=setInterval(function(){`+
 		`var e=document.getElementById('elt');`+
 		`if(!e){clearInterval(_tm);return}`+
@@ -1835,11 +1618,11 @@ func searchShell(w http.ResponseWriter, r *http.Request) {
 		`es.addEventListener('end',function(e){`+
 		`tw.insertAdjacentHTML('afterend',e.data);fin()});`+
 		`es.addEventListener('err',function(e){`+
-		`tw.insertAdjacentHTML('afterend','<p class="err">'+`+
+		`tw.insertAdjacentHTML('afterend','<p class="err ui-card mt-4 p-4">'+`+
 		`e.data.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</p>');fin()});`+
 		`es.onerror=function(){`+
-		`tw.insertAdjacentHTML('afterend','<p class="err">connection lost - the query may have died server-side; retry</p>');`+
-		`fin()};</script>`+"\n</body></html>")
+		`tw.insertAdjacentHTML('afterend','<p class="err ui-card mt-4 p-4">connection lost - the query may have died server-side; retry</p>');`+
+		`fin()};</script>`+"\n"+pageClose)
 }
 
 // searchSSE runs the query and streams one `row` event per result row
@@ -1912,7 +1695,7 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 		func(nr nameRow) { sse.send("row", tplStr(nameRowTpl, nr)) },
 		func(s string) { sse.send("status", s) },
 		func(n string) {
-			sse.send("row", `<tr><td colspan="9" class="wcnote">`+template.HTMLEscapeString(n)+`</td></tr>`)
+			sse.send("row", `<tr class="wcnote"><td colspan="9" class="ui-td px-5 py-3 text-sm font-semibold text-amber-900 dark:text-amber-200">`+template.HTMLEscapeString(n)+`</td></tr>`)
 		})
 	if qErr != "" {
 		sse.send("err", qErr)
@@ -2005,22 +1788,18 @@ func searchInline(w http.ResponseWriter, r *http.Request) {
 	q, after, afterd, wc, page, pq, dedup, noexp := searchArgs(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Accel-Buffering", "no") // let rows trickle through nginx
-	headTpl.Execute(w, formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp, Watch: r.URL.Query().Get("watch") == "1"})
+	fd := formData{Query: q, Base: base, Dedup: dedup, Noexp: noexp, Watch: r.URL.Query().Get("watch") == "1", Active: "search"}
+	headTpl.Execute(w, fd)
+	searchPanelTpl.Execute(w, fd)
 	if q == "" {
-		io.WriteString(w, "</body></html>")
+		io.WriteString(w, pageClose)
 		return
 	}
 	fl, _ := w.(http.Flusher)
-	fmt.Fprintf(w, "<p>%s:</p>\n", template.HTMLEscapeString(pq.kind))
-	header := `<tr><th>cert_index</th><th>seen</th><th>not_before</th><th>not_after</th>` +
-		"<th>cn</th><th>names</th><th>serial</th><th>subject O</th><th>issuer</th></tr>"
-	if pq.names {
-		header = `<tr><th>name</th><th>latest cert_index</th><th>rows</th><th>first seen</th></tr>`
-	}
-	if pq.hosts {
-		header = `<tr><th>name</th><th>latest cert_index</th><th>certs</th><th>first seen</th><th>last seen</th><th>last expiry</th></tr>`
-	}
-	io.WriteString(w, `<div class="tw"><table>`+"\n"+header+"\n")
+	fmt.Fprintf(w, `<section class="ui-card overflow-hidden" aria-labelledby="results-title">
+<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h2 id="results-title" class="text-xl font-black tracking-tight">Search results</h2><p class="mt-1 text-sm ui-muted">%s</p></div>
+`, template.HTMLEscapeString(pq.kind))
+	io.WriteString(w, `<div class="tw overflow-x-auto" id="tw"><table class="ui-table min-w-[72rem]">`+"\n"+resultTableHeader(pq)+"\n<tbody>\n")
 	if fl != nil {
 		fl.Flush() // show the table skeleton while the query scans
 	}
@@ -2044,18 +1823,18 @@ func searchInline(w http.ResponseWriter, r *http.Request) {
 			}
 		}, nil,
 		func(nt string) {
-			fmt.Fprintf(w, `<tr><td colspan="9" class="wcnote">%s</td></tr>`, template.HTMLEscapeString(nt))
+			fmt.Fprintf(w, `<tr class="wcnote"><td colspan="9" class="ui-td px-5 py-3 text-sm font-semibold text-amber-900 dark:text-amber-200">%s</td></tr>`, template.HTMLEscapeString(nt))
 		})
 
 	if qErr != "" {
-		fmt.Fprintf(w, `</table></div><p class="err">%s</p>`, template.HTMLEscapeString(qErr))
+		fmt.Fprintf(w, `</tbody></table></div></section><p class="err ui-card mt-4 p-4">%s</p>`, template.HTMLEscapeString(qErr))
 	} else {
-		io.WriteString(w, "</table></div>")
+		io.WriteString(w, "</tbody></table></div></section>")
 		footTpl.Execute(w, footData{
 			pq.kind, count, haveNext, lastIdx, lastDom,
 			time.Since(start).String(), q, page, page > 1, page + 1, dedup, noexp, pq.names, pq.hosts, wcMatch})
 	}
-	io.WriteString(w, "</body></html>")
+	io.WriteString(w, pageClose)
 }
 
 // searchJSON streams the result as NDJSON - one object per line:
@@ -2177,11 +1956,14 @@ func indexHandler(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	headTpl.Execute(w, formData{Base: base})
-	io.WriteString(w, "</body></html>")
+	fd := formData{Base: base, Active: "search"}
+	headTpl.Execute(w, fd)
+	searchPanelTpl.Execute(w, fd)
+	io.WriteString(w, pageClose)
 }
 
 func certHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	idStr := strings.TrimPrefix(r.URL.Path, "/cert/")
 	var fpPath string
 	if i := strings.IndexByte(idStr, '/'); i >= 0 {
@@ -2204,9 +1986,14 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 		Issuer                                        string
 		Candidates                                    []struct{ Fp, CN, Domains string }
 	}{resultPage: resultPage{Base: base}}
+	render := func() {
+		headTpl.Execute(w, formData{Base: base, Compact: true, Active: "search"})
+		certTpl.Execute(w, p)
+		io.WriteString(w, pageClose)
+	}
 	if err != nil {
 		p.Err = "bad cert index"
-		certTpl.Execute(w, p)
+		render()
 		return
 	}
 	// assigned here, not just in the detail path: the collision-candidates
@@ -2255,7 +2042,7 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			certTpl.Execute(w, p)
+			render()
 			return
 		}
 	}
@@ -2270,7 +2057,7 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 		&email, &hn, &san, &ser, &fp, &alg, &aki, &ski, &aia, &ku, &eku, &bc,
 		&cp, &sct, &tld, &rd, &cl, &p.Issuer); err != nil {
 		p.Err = "not found: " + err.Error()
-		certTpl.Execute(w, p)
+		render()
 		return
 	}
 	p.Index, p.Seen = n, ts.UTC().Format("2006-01-02 15:04:05 UTC")
@@ -2286,7 +2073,7 @@ func certHandler(w http.ResponseWriter, r *http.Request) {
 	p.SAN, p.Serial, p.Fingerprint, p.SigAlg = san, ser, fp, alg
 	p.AKI, p.SKI, p.AIA, p.KU, p.EKU, p.BC, p.CP, p.SCT = aki, ski, aia, ku, eku, bc, cp, sct
 	p.TLD, p.RootDomain, p.CertLink = tld, rd, cl
-	certTpl.Execute(w, p)
+	render()
 }
 
 // --- /ca and /stats ---------------------------------------------------------
@@ -2298,6 +2085,7 @@ type caRow struct {
 	Leafs     uint64    `json:"leafs"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
+	SharePct  float64   `json:"share_pct,omitempty"`
 }
 
 // caHandler serves the ca-issuers report: every issuer DN seen on leaf
@@ -2336,128 +2124,9 @@ func caHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	headTpl.Execute(w, formData{Base: base})
-	io.WriteString(w, `<div class="tw"><table><tr><th>issuer</th><th>leafs</th><th>first seen</th><th>last seen</th><th>aki</th><th>aia url</th></tr>`)
-	for _, c := range out {
-		var b strings.Builder
-		b.WriteString("<tr><td><a href=\"search?q=issuer%3A" + url.QueryEscape(issuerCN(c.Name)) + "\">" +
-			template.HTMLEscapeString(c.Name) + "</a></td><td>" + fmt.Sprint(c.Leafs) + "</td><td>" +
-			c.FirstSeen.Format("2006-01-02") + "</td><td>" + c.LastSeen.Format("2006-01-02") + "</td><td>")
-		if c.AKI != "" {
-			b.WriteString(`<a href="search?q=aki%3A` + url.QueryEscape(c.AKI) + `">` + template.HTMLEscapeString(c.AKI[:min(30, len(c.AKI))]) + "&hellip;</a>")
-		}
-		b.WriteString("</td><td>")
-		if c.URL != "" {
-			u := template.HTMLEscapeString(c.URL)
-			b.WriteString(`<a href="` + u + `">` + u + "</a>")
-		}
-		b.WriteString("</td></tr>")
-		io.WriteString(w, b.String())
-	}
-	io.WriteString(w, "</table></div></body></html>")
-}
-
-// statsHandler: one-shot summary of the dataset - cheap queries only:
-// row/size totals from part metadata, freshness from certs_idx's PK max,
-// a rough ingest-rate estimate from recently modified small parts, and
-// issuer coverage from the small issuer_stats table. No full scans.
-func statsHandler(w http.ResponseWriter, r *http.Request) {
-	qctx, qcancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer qcancel()
-
-	st := struct {
-		TotalCerts   uint64    `json:"total_certs"`
-		StorageBytes uint64    `json:"storage_bytes"`
-		ActiveParts  uint64    `json:"active_parts"`
-		MaxCertIndex uint64    `json:"max_cert_index"`
-		LastSeen     time.Time `json:"last_seen"`
-		IngestPerMin float64   `json:"ingest_rows_per_min"`
-		IssuerDNs    uint64    `json:"issuer_dns"`
-		IssuedLeafs  uint64    `json:"issued_leafs"`
-		IssuerCover  float64   `json:"issuer_coverage"`
-		TopIssuers   []caRow   `json:"top_issuers,omitempty"`
-	}{}
-	one := func(q string, dst []any, args ...any) {
-		_ = chConn.QueryRow(qctx, q, args...).Scan(dst...)
-	}
-	one(`SELECT count() FROM `+flagDBOr()+`.`+flagTableOr(), []any{&st.TotalCerts})
-	one(`SELECT sum(bytes_on_disk), count() FROM system.parts
-	     WHERE database = ? AND `+"`table`"+` = ? AND active`,
-		[]any{&st.StorageBytes, &st.ActiveParts}, flagDBOr(), flagTableOr())
-	if flagIdxOr() != "" {
-		one(`SELECT max(cert_index) FROM `+flagIdxOr(), []any{&st.MaxCertIndex})
-	}
-	if st.MaxCertIndex == 0 {
-		one(`SELECT max(cert_index) FROM `+flagDBOr()+`.`+flagTableOr(), []any{&st.MaxCertIndex})
-	}
-	if st.MaxCertIndex > 0 {
-		// newest row's insert timestamp; cert_index is only in the PK via a
-		// trailing position, so reach it through certs_idx's domain seek
-		if flagIdxOr() != "" {
-			one(`SELECT timestamp FROM `+flagDBOr()+`.`+flagTableOr()+`
-			     WHERE domain IN (SELECT domain FROM `+flagIdxOr()+`
-			            WHERE cert_index = ?) AND cert_index = ? LIMIT 1`,
-				[]any{&st.LastSeen}, st.MaxCertIndex, st.MaxCertIndex)
-		} else {
-			one(`SELECT timestamp FROM `+flagDBOr()+`.`+flagTableOr()+`
-			     WHERE cert_index = ? LIMIT 1`, []any{&st.LastSeen}, st.MaxCertIndex)
-		}
-	}
-	// ingest rate: rows in parts modified in the last 15min over the window.
-	// Insert batches land as small parts; merge outputs (multi-GB, long-lived)
-	// are filtered out by the size cap. Reads only system.parts - no scans.
-	// cert_index is unusable here: it is a per-log entry position shared
-	// across logs, so index windows do not map to insert recency.
-	var recentRows uint64
-	one(`SELECT sum(rows) FROM system.parts
-	     WHERE active AND database = ? AND `+"`table`"+` = ?
-	       AND modification_time > now() - INTERVAL 15 MINUTE AND rows <= 2000000`,
-		[]any{&recentRows}, flagDBOr(), flagTableOr())
-	st.IngestPerMin = float64(recentRows) / 15
-	one(`SELECT uniq(name), sum(leafs) FROM `+flagDBOr()+`.issuer_stats`,
-		[]any{&st.IssuerDNs, &st.IssuedLeafs})
-	if st.TotalCerts > 0 {
-		st.IssuerCover = float64(st.IssuedLeafs) / float64(st.TotalCerts) * 100
-	}
-	rows, err := chConn.Query(qctx,
-		`SELECT name, sum(leafs), min(first_seen), max(last_seen)
-		 FROM `+flagDBOr()+`.issuer_stats
-		 GROUP BY name ORDER BY sum(leafs) DESC LIMIT 10`)
-	if err == nil {
-		for rows.Next() {
-			var c caRow
-			if rows.Scan(&c.Name, &c.Leafs, &c.FirstSeen, &c.LastSeen) == nil {
-				st.TopIssuers = append(st.TopIssuers, c)
-			}
-		}
-		rows.Close()
-	}
-
-	if wantsJSON(r) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(st)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	headTpl.Execute(w, formData{Base: base})
-	fmt.Fprintf(w, `<div class="tw"><table>
-<tr><th>certs</th><td>%d</td></tr>
-<tr><th>storage</th><td>%.1f GiB (%d parts)</td></tr>
-<tr><th>max cert_index</th><td><a href="cert/%d">%d</a></td></tr>
-<tr><th>last seen</th><td>%s</td></tr>
-<tr><th>ingest rate (est.)</th><td>~%.0f rows/min</td></tr>
-<tr><th>issuer coverage</th><td>%d DNs, %d leafs (%.1f%%)</td></tr>
-</table>`,
-		st.TotalCerts, float64(st.StorageBytes)/(1<<30), st.ActiveParts,
-		st.MaxCertIndex, st.MaxCertIndex, st.LastSeen.Format("2006-01-02 15:04:05 UTC"),
-		st.IngestPerMin, st.IssuerDNs, st.IssuedLeafs, st.IssuerCover)
-	io.WriteString(w, `<h4>top issuers</h4><table><tr><th>issuer</th><th>leafs</th><th>first seen</th><th>last seen</th></tr>`)
-	for _, c := range st.TopIssuers {
-		fmt.Fprintf(w, `<tr><td><a href="search?q=issuer%%3A%s">%s</a></td><td>%d</td><td>%s</td><td>%s</td></tr>`,
-			url.QueryEscape(issuerCN(c.Name)), template.HTMLEscapeString(c.Name),
-			c.Leafs, c.FirstSeen.Format("2006-01-02"), c.LastSeen.Format("2006-01-02"))
-	}
-	io.WriteString(w, `</table></div><p class="hint">ingest rate is a heuristic: rows in small parts modified in the last 15min - merge activity can inflate it, batching can lag it. issuer coverage refreshes hourly via issuer-stats-refresh.timer.</p></body></html>`)
+	headTpl.Execute(w, formData{Base: base, Compact: true, Active: "ca"})
+	caTpl.Execute(w, struct{ Rows []caRow }{out})
+	io.WriteString(w, pageClose)
 }
 
 func wantsJSON(r *http.Request) bool {
@@ -2501,6 +2170,7 @@ func newMux() *http.ServeMux {
 	mux.HandleFunc("/ca", caHandler)
 	mux.HandleFunc("/stats", statsHandler)
 	mux.HandleFunc("/logs", logsHandler)
+	mux.HandleFunc("/app.css", appCSSHandler)
 	mux.HandleFunc("/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
 		io.WriteString(w, openapiSpec)
