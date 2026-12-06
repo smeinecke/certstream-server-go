@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"math/rand"
 	"net"
 	"net/http"
@@ -1040,12 +1041,18 @@ func main() {
 			if cpErr != nil {
 				log.Fatalf("Error resolving checkpoint: %v", cpErr)
 			}
+			if cp.Size > math.MaxInt64 {
+				log.Fatalf("checkpoint size %d overflows int64", cp.Size)
+			}
 			end = int64(cp.Size) - 1
 		} else {
 			sth, sthErr := jsonClient.GetSTH(ctx)
 			cancel()
 			if sthErr != nil {
 				log.Fatalf("Error resolving tree head: %v", sthErr)
+			}
+			if sth.TreeSize > math.MaxInt64 {
+				log.Fatalf("tree size %d overflows int64", sth.TreeSize)
 			}
 			end = int64(sth.TreeSize) - 1
 		}
