@@ -33,6 +33,8 @@ var (
 	flagTable      = flag.String("clickhouse-table", "certs", "clickhouse table")
 	flagIdxTable   = flag.String("clickhouse-idx-table", "certs_idx", "cert_index->domain lookup table (empty = direct scan)")
 	flagDomTable   = flag.String("clickhouse-dom-table", "certs_dom", "domain_rev->(domain,cert_index) table ordered by domain_rev (empty = disabled)")
+	flagSerTable   = flag.String("clickhouse-serial-table", "certs_serial", "serial_number->cert_index point lookup table (empty = full-scan serial queries)")
+	flagCnTable    = flag.String("clickhouse-cn-table", "certs_cn", "cn->cert_index point lookup table (empty = full-scan cn queries)")
 	flagUser       = flag.String("clickhouse-user", "ctscan", "clickhouse user")
 	flagCHPassFile = flag.String("clickhouse-password-file", "", "file containing the clickhouse password")
 	flagCHPass     = flag.String("clickhouse-password", "", "clickhouse password")
@@ -300,8 +302,18 @@ func parseQuery(q string) parsed {
 		v := q[strings.Index(q, ":")+1:]
 		return parsed{where: `fingerprint = ?`, args: []any{v}, kind: "fingerprint", single: true}
 	case strings.HasPrefix(low, "serial:"):
+		if tbl := flagSerOr(); tbl != "" && flagIdxOr() != "" && auxPointReady("serial_bf_complete") {
+			p := pointBound(tbl, "serial_number", q[7:])
+			p.kind = "serial"
+			return p
+		}
 		return parsed{where: `serial_number = ?`, args: []any{q[7:]}, kind: "serial", single: true}
 	case strings.HasPrefix(low, "cn:"):
+		if tbl := flagCnOr(); tbl != "" && flagIdxOr() != "" && auxPointReady("cn_bf_complete") {
+			p := pointBound(tbl, "cn", q[3:])
+			p.kind = "subject CN"
+			return p
+		}
 		return parsed{where: `cn = ?`, args: []any{q[3:]}, kind: "subject CN", single: true}
 	case strings.HasPrefix(low, "idx:"):
 		n, _ := strconv.ParseUint(q[4:], 10, 64)
@@ -1020,6 +1032,51 @@ func hostsAggReady(qctx context.Context) bool {
 	aggReadyCache.at = time.Now()
 	aggReadyCache.ok = err == nil && n > 0
 	return aggReadyCache.ok
+}
+
+// auxPointReady reports whether the point-lookup aux table for key
+// (serial_bf_complete/cn_bf_complete in aux_meta) finished backfilling.
+// Before the marker exists the tables are partial and queries must fall
+// back to full scans; after it, results lag live ingestion by the sidecar
+// interval - acceptable for forensic point lookups. Cached per key for a
+// minute; errors fail safe to the scan path.
+var auxReadyCache = struct {
+	sync.Mutex
+	at map[string]time.Time
+	ok map[string]bool
+}{at: map[string]time.Time{}, ok: map[string]bool{}}
+
+func auxPointReady(key string) bool {
+	if chConn == nil {
+		return false
+	}
+	auxReadyCache.Lock()
+	defer auxReadyCache.Unlock()
+	if time.Since(auxReadyCache.at[key]) < time.Minute {
+		return auxReadyCache.ok[key]
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var n uint64
+	err := chConn.QueryRow(ctx,
+		`SELECT count() FROM `+flagDBOr()+`.aux_meta WHERE k = ? AND v = '1'`, key).Scan(&n)
+	auxReadyCache.at[key] = time.Now()
+	auxReadyCache.ok[key] = err == nil && n > 0
+	return auxReadyCache.ok[key]
+}
+
+// pointBound builds the aux-bounded form of a point-equality predicate:
+// the inner seek on the ordered aux table yields the few cert_index
+// values, certs_idx resolves their SAN domains, and the outer scan only
+// touches those domains' granules instead of the whole corpus. The exact
+// predicate is re-applied outside because cert_index collides across
+// logs. col is never user input (callers are fixed kinds).
+func pointBound(auxTbl, col, v string) parsed {
+	idxTbl := flagIdxOr()
+	w := `domain IN (SELECT domain FROM ` + idxTbl +
+		` WHERE cert_index IN (SELECT cert_index FROM ` + auxTbl +
+		` WHERE ` + col + ` = ?)) AND ` + col + ` = ?`
+	return parsed{where: w, args: []any{v, v}, single: true}
 }
 
 func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcParent string, dedupMode string, noexp bool,
@@ -2151,6 +2208,20 @@ func flagIdxOr() string {
 		return ""
 	}
 	return flagDBOr() + "." + *flagIdxTable
+}
+
+func flagSerOr() string {
+	if *flagSerTable == "" {
+		return ""
+	}
+	return flagDBOr() + "." + *flagSerTable
+}
+
+func flagCnOr() string {
+	if *flagCnTable == "" {
+		return ""
+	}
+	return flagDBOr() + "." + *flagCnTable
 }
 func flagDomOr() string {
 	if *flagDomTable == "" {
