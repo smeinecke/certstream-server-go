@@ -115,6 +115,15 @@ type parsed struct {
 	// dom table is configured.
 	domwhere string
 	domargs  []any
+	// pttbl/ptwhere/ptargs route phase 1 through a point-lookup aux
+	// table (certs_serial/certs_cn) for attribute-keyed predicates.
+	// The aux ordering turns the lookup into a point seek; phase 2
+	// re-applies the exact predicate, so cert_index collisions across
+	// logs stay harmless. Dropped by combineParsed - compound queries
+	// intersect through the other terms' paths and filter in phase 2.
+	pttbl   string
+	ptwhere string
+	ptargs  []any
 	// p2where/p2args optionally replace where for the phase-2 row
 	// re-application. Domain-scope queries keep where = root_domain = ?
 	// (bloom-pruned fallback phase 1) but must filter phase-2 rows by the
@@ -302,19 +311,19 @@ func parseQuery(q string) parsed {
 		v := q[strings.Index(q, ":")+1:]
 		return parsed{where: `fingerprint = ?`, args: []any{v}, kind: "fingerprint", single: true}
 	case strings.HasPrefix(low, "serial:"):
-		if tbl := flagSerOr(); tbl != "" && flagIdxOr() != "" && auxPointReady("serial_bf_complete") {
-			p := pointBound(tbl, "serial_number", q[7:])
-			p.kind = "serial"
-			return p
+		v := q[7:]
+		if tbl := flagSerOr(); tbl != "" && auxPointReady("serial_bf_complete") {
+			return parsed{where: `serial_number = ?`, args: []any{v}, kind: "serial",
+				pttbl: tbl, ptwhere: `serial_number = ?`, ptargs: []any{v}}
 		}
-		return parsed{where: `serial_number = ?`, args: []any{q[7:]}, kind: "serial", single: true}
+		return parsed{where: `serial_number = ?`, args: []any{v}, kind: "serial", single: true}
 	case strings.HasPrefix(low, "cn:"):
-		if tbl := flagCnOr(); tbl != "" && flagIdxOr() != "" && auxPointReady("cn_bf_complete") {
-			p := pointBound(tbl, "cn", q[3:])
-			p.kind = "subject CN"
-			return p
+		v := q[3:]
+		if tbl := flagCnOr(); tbl != "" && auxPointReady("cn_bf_complete") {
+			return parsed{where: `cn = ?`, args: []any{v}, kind: "subject CN",
+				pttbl: tbl, ptwhere: `cn = ?`, ptargs: []any{v}}
 		}
-		return parsed{where: `cn = ?`, args: []any{q[3:]}, kind: "subject CN", single: true}
+		return parsed{where: `cn = ?`, args: []any{v}, kind: "subject CN", single: true}
 	case strings.HasPrefix(low, "idx:"):
 		n, _ := strconv.ParseUint(q[4:], 10, 64)
 		return idxPred(n)
@@ -1065,20 +1074,6 @@ func auxPointReady(key string) bool {
 	return auxReadyCache.ok[key]
 }
 
-// pointBound builds the aux-bounded form of a point-equality predicate:
-// the inner seek on the ordered aux table yields the few cert_index
-// values, certs_idx resolves their SAN domains, and the outer scan only
-// touches those domains' granules instead of the whole corpus. The exact
-// predicate is re-applied outside because cert_index collides across
-// logs. col is never user input (callers are fixed kinds).
-func pointBound(auxTbl, col, v string) parsed {
-	idxTbl := flagIdxOr()
-	w := `domain IN (SELECT domain FROM ` + idxTbl +
-		` WHERE cert_index IN (SELECT cert_index FROM ` + auxTbl +
-		` WHERE ` + col + ` = ?)) AND ` + col + ` = ?`
-	return parsed{where: w, args: []any{v, v}, single: true}
-}
-
 func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcParent string, dedupMode string, noexp bool,
 	emitRow func(row), emitName func(nameRow), emitStatus func(string), emitNotice func(string)) (qErr string, count int, haveNext bool, lastIdx uint64, lastDom string, wcMatch string) {
 
@@ -1392,6 +1387,19 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 		p1table := flagDBOr() + "." + flagTableOr()
 		p1where, p1args := where, args
 		switch {
+		case pq.pttbl != "":
+			// point-lookup aux table (serial/cn): the key ordering
+			// makes this a seek, and the match count is inherently
+			// small - no heap blowup risk even without the narrow
+			// domain tables involved.
+			p1table = pq.pttbl
+			p1where = "(" + pq.ptwhere + ")"
+			p1args = append([]any{}, pq.ptargs...)
+			if after > 0 {
+				p1where += " AND cert_index > ?"
+				p1args = append(p1args, after)
+			}
+			p1args = append(p1args, *flagLimit+1)
 		case pq.domwhere != "" && flagDomOr() != "":
 			// domain-scope predicates seek on certs_dom: the domain_rev
 			// ordering turns suffix scopes into bounded prefix ranges
@@ -1495,17 +1503,50 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 					p2a = append(p2a, after)
 				}
 			}
-			pred = p2 + ` AND ` + pred
-			rows, err := chConn.Query(qctx,
-				`SELECT `+cols+` FROM `+flagDBOr()+`.`+flagTableOr()+`
-				 WHERE `+pred, p2a...)
-			if err != nil {
-				qErr = err.Error()
-			} else {
-				// all rows of the selected indexes belong to this page -
-				// the index count already limited it
+			runFetch := func(pred string) {
+				rows, err := chConn.Query(qctx,
+					`SELECT `+cols+` FROM `+flagDBOr()+`.`+flagTableOr()+`
+					 WHERE `+pred, p2a...)
+				if err != nil {
+					if qErr == "" {
+						qErr = err.Error()
+					}
+					return
+				}
 				emit(rows, false)
-				lastDom = "" // phase-2 rows are unordered; the cursor is cert_index-only here
+			}
+			if pq.pttbl != "" && len(indexes) > 1 {
+				// point-lookup fetches: key-analysis cost of an IN-list
+				// scales with set size x primary-index marks (measured:
+				// 19ms equality vs 1.2s for a 5-element set), so loop the
+				// proven equality shape per index instead of one big IN.
+				// Rows stream out per cert and cert_index order is kept.
+				for _, ix := range indexes {
+					if qErr != "" {
+						break
+					}
+					ns := strconv.FormatUint(ix, 10)
+					epred := `cert_index = ` + ns
+					if idxTbl := flagIdxOr(); idxTbl != "" {
+						epred = `domain IN (SELECT domain FROM ` + idxTbl +
+							` WHERE cert_index = ` + ns + `) AND ` + epred
+					}
+					runFetch(p2 + ` AND ` + epred)
+				}
+				lastDom = ""
+			} else {
+				pred = p2 + ` AND ` + pred
+				rows, err := chConn.Query(qctx,
+					`SELECT `+cols+` FROM `+flagDBOr()+`.`+flagTableOr()+`
+					 WHERE `+pred, p2a...)
+				if err != nil {
+					qErr = err.Error()
+				} else {
+					// all rows of the selected indexes belong to this page -
+					// the index count already limited it
+					emit(rows, false)
+					lastDom = "" // phase-2 rows are unordered; the cursor is cert_index-only here
+				}
 			}
 		}
 	}
