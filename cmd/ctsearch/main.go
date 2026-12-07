@@ -1515,11 +1515,15 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 				}
 				emit(rows, false)
 			}
-			if pq.pttbl != "" && len(indexes) > 1 {
-				// point-lookup fetches: key-analysis cost of an IN-list
-				// scales with set size x primary-index marks (measured:
-				// 19ms equality vs 1.2s for a 5-element set), so loop the
-				// proven equality shape per index instead of one big IN.
+			if len(indexes) > 1 && len(indexes) <= 16 {
+				// small index sets: loop the proven equality shape per
+				// index instead of one big IN-list query. Key-analysis cost
+				// of an IN-list scales with set size x primary-index marks
+				// (measured: 19ms equality vs 1.2s for a 5-element set), so
+				// looping wins while the set is small; at full pages the
+				// per-query round-trip overhead dominates instead and the
+				// amortized IN-list is cheaper (measured 128s vs 26s at
+				// 100 indexes) - hence the threshold.
 				// Rows stream out per cert and cert_index order is kept.
 				for _, ix := range indexes {
 					if qErr != "" {
