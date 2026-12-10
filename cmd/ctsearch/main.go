@@ -1720,10 +1720,10 @@ func searchShell(w http.ResponseWriter, r *http.Request) {
 		`es.addEventListener('end',function(e){`+
 		`tw.insertAdjacentHTML('afterend',e.data);fin()});`+
 		`es.addEventListener('err',function(e){`+
-		`tw.insertAdjacentHTML('afterend','<p class="err ui-card mt-4 p-4">'+`+
+		`tw.insertAdjacentHTML('afterend','<p class="err mt-3 px-5 pb-4">'+`+
 		`e.data.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</p>');fin()});`+
 		`es.onerror=function(){`+
-		`tw.insertAdjacentHTML('afterend','<p class="err ui-card mt-4 p-4">connection lost - the query may have died server-side; retry</p>');`+
+		`tw.insertAdjacentHTML('afterend','<p class="err mt-3 px-5 pb-4">connection lost - the query may have died server-side; retry</p>');`+
 		`fin()};</script>`+"\n"+pageClose)
 }
 
