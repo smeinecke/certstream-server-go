@@ -357,8 +357,33 @@ func coveredUnion(ivs [][2]int64, position, tree int64) int64 {
 	return covered
 }
 
+func statusTitle(s string) string {
+	switch s {
+	case "up":
+		return "log endpoint probe succeeded (get-sth/checkpoint answered)"
+	case "down":
+		return "log endpoint probe failed - log unreachable or not answering get-sth/checkpoint"
+	}
+	return "probe result unknown"
+}
+
+func syncedTitle(s string) string {
+	switch s {
+	case "live":
+		return "ingestion active: monitor position advanced within the last 3 minutes"
+	case "synced":
+		return "fully caught up to the published tree - nothing left to ingest; idling between publications is normal"
+	case "slow":
+		return "position has not advanced for 3-15 minutes - possibly stalled ingestion"
+	case "stalled":
+		return "position has not advanced for over 15 minutes while entries are missing - ingestion stuck"
+	}
+	return "no movement history yet - tracker warms up after service start"
+}
+
 var logsTpl = template.Must(template.New("logs").Funcs(template.FuncMap{
 	"cssPct": cssPct, "df": derefFloat, "pctNum": pctNum, "coverageClass": coverageClass, "human": compactUint, "human64": compactInt64,
+	"statusTitle": statusTitle, "syncedTitle": syncedTitle,
 }).Parse(`<section class="space-y-5" aria-labelledby="logs-title">
 <div>
 <div class="text-sm font-extrabold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-300">Ingestion monitor</div>
@@ -385,13 +410,13 @@ var logsTpl = template.Must(template.New("logs").Funcs(template.FuncMap{
 <td class="ui-td break-all"><span title="{{.URL}}">{{if .Desc}}{{.Desc}}{{else}}<span class="font-mono">{{.URL}}</span>{{end}}</span></td>
 <td class="ui-td text-right font-mono"{{if .SthOK}} data-v="{{.TreeSize}}"{{end}}>{{if .SthOK}}<span title="{{.TreeSize}}">{{human .TreeSize}}</span>{{else}}<span class="ui-muted">{{if .ProbeErr}}probe failed{{else}}-{{end}}</span>{{end}}</td>
 <td class="ui-td"{{if .TrueCovPct}} data-v="{{pctNum (df .TrueCovPct)}}"{{end}}>{{if .TrueCovPct}}<div class="flex min-w-28 items-center gap-2" title="lag {{human64 .Lag}} entries" role="progressbar" aria-label="coverage for {{.URL}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{pctNum (df .TrueCovPct)}}"><div class="ui-track flex-1"><div class="h-2.5 rounded-full {{coverageClass (df .TrueCovPct)}}" style="width:{{cssPct (df .TrueCovPct)}}"></div></div><span class="w-14 text-right text-sm font-black">{{.TrueCov}}</span></div>{{else}}<span class="ui-muted">-</span>{{end}}</td>
-<td class="ui-td whitespace-nowrap"><span class="font-black {{.StatusCls}}">{{if .Status}}{{.Status}}{{else}}-{{end}}</span></td>
-<td class="ui-td whitespace-nowrap"><span class="font-black {{.SyncedCls}}">{{if .Synced}}{{.Synced}}{{else}}-{{end}}</span></td>
+<td class="ui-td whitespace-nowrap"><span class="font-black {{.StatusCls}}" title="{{statusTitle .Status}}">{{if .Status}}{{.Status}}{{else}}-{{end}}</span></td>
+<td class="ui-td whitespace-nowrap"><span class="font-black {{.SyncedCls}}" title="{{syncedTitle .Synced}}">{{if .Synced}}{{.Synced}}{{else}}-{{end}}</span></td>
 <td class="ui-td whitespace-nowrap"><span class="font-mono text-sm ui-muted">{{if .Proto}}{{.Proto}}{{else}}-{{end}}</span></td>
 </tr>
 {{end}}</tbody></table></div>
 </section>
-<p class="ui-hint">positions come from certstream-server's recovery file; tree sizes are probed live (get-sth/checkpoint, cached 5min). Coverage unions the contiguous monitor tail with crawler done-ranges; tree sizes are abbreviated (hover for exact values). Within-threshold does not imply complete crawler coverage. Ingestion problems surface at the top of each operator group.</p>
+<div class="ui-card p-4"><p class="ui-hint">positions come from certstream-server's recovery file; tree sizes are probed live (get-sth/checkpoint, cached 5min). Coverage unions the contiguous monitor tail with crawler done-ranges; tree sizes are abbreviated (hover for exact values). Within-threshold does not imply complete crawler coverage. Ingestion problems surface at the top of each operator group.</p></div>
 <meta http-equiv="refresh" content="60">
 </section>`))
 
