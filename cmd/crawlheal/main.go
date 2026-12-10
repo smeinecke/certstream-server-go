@@ -216,8 +216,11 @@ func ensureJobFile(e logEntry, cfg config) error {
 			extra += " " + p.ExtraArgs
 		}
 	}
-	args := fmt.Sprintf("CRAWL_ARGS=-log %s -entry-type precert -concurrency %d -group-size 4096 -start 0 -end -1%s\n",
-		url, concurrency, strings.TrimRight(extra, " "))
+	// -start at the monitor position, not 0: everything below position is
+	// contiguously covered by the live monitor already (dedup-proven);
+	// re-fetching it wasted ~29 crawl-days on hetu2027.
+	args := fmt.Sprintf("CRAWL_ARGS=-log %s -entry-type precert -concurrency %d -group-size 4096 -start %d -end -1%s\n",
+		url, concurrency, e.Position, strings.TrimRight(extra, " "))
 	if *flagDryRun {
 		log.Printf("dry-run: would write %s: %s", path, strings.TrimSpace(args))
 		return nil
