@@ -35,6 +35,11 @@ type logEntry struct {
 	CoveragePct *float64 `json:"coverage_pct,omitempty"`
 	ProbeErr    string   `json:"probe_error,omitempty"`
 	SthOK       bool     `json:"-"`
+	Status      string   `json:"status,omitempty"`
+	StatusCls   string   `json:"-"`
+	Synced      string   `json:"synced,omitempty"`
+	SyncedCls   string   `json:"-"`
+	Proto       string   `json:"proto,omitempty"`
 	NewGroup    bool     `json:"-"`
 	TrueCov     string   `json:"true_coverage,omitempty"`
 	TrueCovPct  *float64 `json:"true_coverage_pct,omitempty"`
@@ -140,17 +145,22 @@ func normLogURL(u string) string {
 	return strings.TrimSuffix(u, "/")
 }
 
+type sthInfo struct {
+	size  uint64
+	proto string
+}
+
 var sthCache = struct {
 	sync.Mutex
 	at      time.Time
-	entries map[string]uint64 // url -> tree size
+	entries map[string]sthInfo // url -> tree size + answering protocol
 	errs    map[string]string
 }{}
 
 // fetchTreeSizes probes every log for its current tree size, caching the
 // result set for 5 minutes. RFC6962 get-sth is tried first, then the
 // static-CT checkpoint. Failures are per-log and never fatal to the page.
-func fetchTreeSizes(urls []string) (map[string]uint64, map[string]string) {
+func fetchTreeSizes(urls []string) (map[string]sthInfo, map[string]string) {
 	sthCache.Lock()
 	if time.Since(sthCache.at) < 5*time.Minute && sthCache.entries != nil {
 		e, errs := sthCache.entries, sthCache.errs
@@ -159,7 +169,7 @@ func fetchTreeSizes(urls []string) (map[string]uint64, map[string]string) {
 	}
 	sthCache.Unlock()
 
-	sizes := map[string]uint64{}
+	sizes := map[string]sthInfo{}
 	errs := map[string]string{}
 	sem := make(chan struct{}, 8)
 	var mu sync.Mutex
@@ -171,12 +181,12 @@ func fetchTreeSizes(urls []string) (map[string]uint64, map[string]string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			size, err := probeTreeSize(cl, u)
+			size, proto, err := probeTreeSize(cl, u)
 			mu.Lock()
 			if err != nil {
 				errs[u] = err.Error()
 			} else {
-				sizes[u] = size
+				sizes[u] = sthInfo{size, proto}
 			}
 			mu.Unlock()
 		}(u)
@@ -191,16 +201,16 @@ func fetchTreeSizes(urls []string) (map[string]uint64, map[string]string) {
 	return sizes, errs
 }
 
-func probeTreeSize(cl *http.Client, logurl string) (uint64, error) {
+func probeTreeSize(cl *http.Client, logurl string) (uint64, string, error) {
 	// RFC6962: GET /ct/v1/get-sth -> {"tree_size":N,...}
 	if n, err := fetchSTH(cl, "https://"+logurl+"/ct/v1/get-sth"); err == nil {
-		return n, nil
+		return n, "rfc6962", nil
 	}
 	// static-CT: GET /checkpoint -> origin\n<size>\n<hash>\n<sigs>
 	if n, err := fetchCheckpoint(cl, "https://"+logurl+"/checkpoint"); err == nil {
-		return n, nil
+		return n, "static-ct", nil
 	}
-	return 0, fmt.Errorf("no get-sth/checkpoint response")
+	return 0, "", fmt.Errorf("no get-sth/checkpoint response")
 }
 
 func fetchSTH(cl *http.Client, u string) (uint64, error) {
@@ -368,19 +378,72 @@ var logsTpl = template.Must(template.New("logs").Funcs(template.FuncMap{
 <span class="rounded-full bg-slate-100 px-3 py-1 text-sm font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">tree probes cached 5 min</span>
 </div>
 <div class="tw overflow-x-auto"><table class="ui-table">
-<thead><tr><th class="ui-th px-5" data-sort="asc">operator</th><th class="ui-th" data-sort="asc">log</th><th class="ui-th text-right" data-sort="desc">tree size</th><th class="ui-th" data-sort="asc" data-default>coverage</th></tr></thead>
+<thead><tr><th class="ui-th px-5" data-sort="asc">operator</th><th class="ui-th" data-sort="asc">log</th><th class="ui-th text-right" data-sort="desc">tree size</th><th class="ui-th" data-sort="asc" data-default>coverage</th><th class="ui-th" data-sort="asc">status</th><th class="ui-th" data-sort="asc">synced</th><th class="ui-th" data-sort="asc">protocol</th></tr></thead>
 <tbody>
 {{range .Entries}}<tr class="ui-row">
 <td class="ui-td opcell px-5">{{if .Operator}}{{.Operator}}{{else}}<span class="ui-muted">ungrouped</span>{{end}}</td>
 <td class="ui-td break-all"><span title="{{.URL}}">{{if .Desc}}{{.Desc}}{{else}}<span class="font-mono">{{.URL}}</span>{{end}}</span></td>
 <td class="ui-td text-right font-mono"{{if .SthOK}} data-v="{{.TreeSize}}"{{end}}>{{if .SthOK}}<span title="{{.TreeSize}}">{{human .TreeSize}}</span>{{else}}<span class="ui-muted">{{if .ProbeErr}}probe failed{{else}}-{{end}}</span>{{end}}</td>
 <td class="ui-td"{{if .TrueCovPct}} data-v="{{pctNum (df .TrueCovPct)}}"{{end}}>{{if .TrueCovPct}}<div class="flex min-w-28 items-center gap-2" title="lag {{human64 .Lag}} entries" role="progressbar" aria-label="coverage for {{.URL}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{pctNum (df .TrueCovPct)}}"><div class="ui-track flex-1"><div class="h-2.5 rounded-full {{coverageClass (df .TrueCovPct)}}" style="width:{{cssPct (df .TrueCovPct)}}"></div></div><span class="w-14 text-right text-sm font-black">{{.TrueCov}}</span></div>{{else}}<span class="ui-muted">-</span>{{end}}</td>
+<td class="ui-td whitespace-nowrap"><span class="font-black {{.StatusCls}}">{{if .Status}}{{.Status}}{{else}}-{{end}}</span></td>
+<td class="ui-td whitespace-nowrap"><span class="font-black {{.SyncedCls}}">{{if .Synced}}{{.Synced}}{{else}}-{{end}}</span></td>
+<td class="ui-td whitespace-nowrap"><span class="font-mono text-sm ui-muted">{{if .Proto}}{{.Proto}}{{else}}-{{end}}</span></td>
 </tr>
 {{end}}</tbody></table></div>
 </section>
 <p class="ui-hint">positions come from certstream-server's recovery file; tree sizes are probed live (get-sth/checkpoint, cached 5min). Coverage unions the contiguous monitor tail with crawler done-ranges; tree sizes are abbreviated (hover for exact values). Within-threshold does not imply complete crawler coverage. Ingestion problems surface at the top of each operator group.</p>
 <meta http-equiv="refresh" content="60">
 </section>`))
+
+// posTracker remembers when each log's monitor position last advanced.
+// ctsearch reads ct_index.json fresh per request, so only this in-memory
+// history can tell a progressing log from a stuck one. Positions advance
+// whenever the log publishes entries and the monitor consumes them; a log
+// fully caught up (lag 0) legitimately idles between publications, which
+// the status logic accounts for.
+var posTracker = struct {
+	sync.Mutex
+	m map[string]struct {
+		pos     uint64
+		changed time.Time
+	}
+}{m: map[string]struct {
+	pos     uint64
+	changed time.Time
+}{}}
+
+// ingestStatus classifies per-log ingestion liveness. lag==0 means caught
+// up to the published tree - nothing to ingest, so no movement is fine.
+// Otherwise a position that stopped advancing for minutes means the
+// pipeline for that log is stuck (dead log endpoint, ws drop, backpressure).
+func ingestStatus(logurl string, pos uint64, sthOK bool, lag int64) (string, string) {
+	if !sthOK {
+		return "-", "ui-muted"
+	}
+	posTracker.Lock()
+	t, seen := posTracker.m[logurl]
+	now := time.Now()
+	if !seen || t.pos != pos {
+		t = struct {
+			pos     uint64
+			changed time.Time
+		}{pos, now}
+		posTracker.m[logurl] = t
+	}
+	age := now.Sub(t.changed)
+	posTracker.Unlock()
+	if lag == 0 {
+		return "synced", "text-emerald-700 dark:text-emerald-300"
+	}
+	switch {
+	case age < 3*time.Minute:
+		return "live", "text-emerald-700 dark:text-emerald-300"
+	case age < 15*time.Minute:
+		return "slow", "text-amber-700 dark:text-amber-300"
+	default:
+		return "stalled", "text-red-700 dark:text-red-300"
+	}
+}
 
 func logsHandler(w http.ResponseWriter, r *http.Request) {
 	idx := readCTIndex(*flagCTIndex)
@@ -397,7 +460,7 @@ func logsHandler(w http.ResponseWriter, r *http.Request) {
 	var urls []string
 	for u, pos := range idx {
 		meta := metaOf(u)
-			entries = append(entries, logEntry{Operator: meta.op, Desc: stripOpPrefix(meta.desc, meta.op), URL: u, Position: pos})
+		entries = append(entries, logEntry{Operator: meta.op, Desc: stripOpPrefix(meta.desc, meta.op), URL: u, Position: pos})
 		urls = append(urls, u)
 	}
 	sizes, errs := fetchTreeSizes(urls)
@@ -405,16 +468,17 @@ func logsHandler(w http.ResponseWriter, r *http.Request) {
 	for i := range entries {
 		if ts, ok := sizes[entries[i].URL]; ok {
 			entries[i].SthOK = true
-			entries[i].TreeSize = ts
-			entries[i].Lag = int64(ts) - int64(entries[i].Position)
+			entries[i].TreeSize = ts.size
+			entries[i].Proto = ts.proto
+			entries[i].Lag = int64(ts.size) - int64(entries[i].Position)
 			if entries[i].Lag < 0 {
 				// tiled checkpoints trail tile publication: the monitor can be
 				// ahead of the published tree size - that means caught up,
 				// not negative progress
 				entries[i].Lag = 0
 			}
-			if ts > 0 {
-				coverage := float64(entries[i].Position) / float64(ts) * 100
+			if ts.size > 0 {
+				coverage := float64(entries[i].Position) / float64(ts.size) * 100
 				entries[i].CoveragePct = floatPtr(coverage)
 				entries[i].Coverage = strconv.FormatFloat(coverage, 'f', 1, 64) + "%"
 				// true coverage: crawler done-ranges plus the contiguous
@@ -424,14 +488,20 @@ func logsHandler(w http.ResponseWriter, r *http.Request) {
 				// when capped at tree size.
 				// exact union of crawler done-intervals with the monitor's
 				// contiguous coverage [0, position), clamped to tree size.
-				cov := coveredUnion(crawl[entries[i].URL], int64(entries[i].Position), int64(ts))
-				truePct := float64(cov) / float64(ts) * 100
+				cov := coveredUnion(crawl[entries[i].URL], int64(entries[i].Position), int64(ts.size))
+				truePct := float64(cov) / float64(ts.size) * 100
 				entries[i].TrueCovPct = floatPtr(truePct)
 				entries[i].TrueCov = strconv.FormatFloat(truePct, 'f', 1, 64) + "%"
 			}
 		} else if e, ok := errs[entries[i].URL]; ok {
 			entries[i].ProbeErr = e
 		}
+		if entries[i].SthOK {
+			entries[i].Status, entries[i].StatusCls = "up", "text-emerald-700 dark:text-emerald-300"
+		} else {
+			entries[i].Status, entries[i].StatusCls = "down", "text-red-700 dark:text-red-300"
+		}
+		entries[i].Synced, entries[i].SyncedCls = ingestStatus(entries[i].URL, entries[i].Position, entries[i].SthOK, entries[i].Lag)
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		// group by operator; worst lag first inside each group

@@ -710,7 +710,7 @@ func TestLogsHandler(t *testing.T) {
 	})
 	sthCache.Lock()
 	sthCache.at = time.Now()
-	sthCache.entries = map[string]uint64{"log.test.example/op2026": 1000, "zero.test.example/z": 1000}
+	sthCache.entries = map[string]sthInfo{"log.test.example/op2026": {1000, "rfc6962"}, "zero.test.example/z": {1000, "static-ct"}}
 	sthCache.errs = map[string]string{"dead.example.net/x": "no get-sth/checkpoint response"}
 	sthCache.Unlock()
 	t.Cleanup(func() {
