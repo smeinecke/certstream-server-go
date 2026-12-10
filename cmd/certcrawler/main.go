@@ -1095,13 +1095,21 @@ func main() {
 	done := &intervalSet{}
 	if *flagStateFile != "" && !*flagFresh {
 		if st, err := loadState(*flagStateFile); err == nil {
-			if st.Log == ctLog && st.Start == start && st.End == end && st.EntryType == *flagEntryType {
+			// resume compatibility is defined by log+entry-type alone: done
+			// intervals are absolute entry positions and stay valid no matter
+			// which scan window a later run uses. Requiring exact start/end
+			// equality made every -end -1 relaunch fatal once the tree grew,
+			// which defeats supervised/auto-healed operation.
+			if st.Log == ctLog && st.EntryType == *flagEntryType {
 				for _, iv := range st.Done {
 					done.add(iv)
 				}
+				if st.Start != start || st.End != end {
+					log.Printf("state range [%d-%d] differs from requested [%d-%d] - resuming intervals within requested range", st.Start, st.End, start, end)
+				}
 				log.Printf("resumed from %s: %d intervals / %d entries already done", *flagStateFile, len(st.Done), done.covered())
 			} else {
-				log.Fatalf("state file %s covers different range/type (log=%s start=%d end=%d type=%s) - use a different -state-file or -fresh to discard", *flagStateFile, st.Log, st.Start, st.End, st.EntryType)
+				log.Fatalf("state file %s covers different log/type (log=%s type=%s) - use a different -state-file or -fresh to discard", *flagStateFile, st.Log, st.EntryType)
 			}
 		}
 	}
