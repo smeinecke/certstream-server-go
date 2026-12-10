@@ -1,0 +1,12 @@
+[Unit]
+Description=crawlheal - CT log backfill auto-healer
+After=ctsearch.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/crawlheal -ctsearch "http://127.0.0.1:8088/ct/logs?output=json" -config /etc/crawlheal.json
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

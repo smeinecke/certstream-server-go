@@ -1,0 +1,18 @@
+[Unit]
+Description=certcrawler backfill for %i
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/crawlerjobs/%i.env
+# systemd word-splits $CRAWL_ARGS (single-$ variables split on whitespace)
+ExecStart=/usr/local/bin/certcrawler $CRAWL_ARGS -state-file /root/crawlstates/%i.state -clickhouse-dsn 127.0.0.1:9000 -clickhouse-database certstream -clickhouse-table certs -clickhouse-user default -clickhouse-password-file /root/chwrite.password -quiet
+Restart=on-failure
+RestartSec=30
+Nice=10
+# backfill is batch work - never starve the live pipeline
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target
