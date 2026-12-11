@@ -815,6 +815,13 @@ func domScope(d string) (string, []any) {
 	return `domain_rev = ? OR startsWith(domain_rev, ?)`, []any{r, r + "."}
 }
 
+// sqlQuote renders a string as a single-quoted SQL literal. Domains from
+// certs_dom/certs_idx are lowercase LDH in practice, but escape defensively
+// since the value is inlined into query text.
+func sqlQuote(s string) string {
+	return "'" + strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `'`, `\'`) + "'"
+}
+
 // revStr reverses a domain string: "x.example.com" -> "moc.elpmaxe.x"
 func revStr(s string) string {
 	b := []byte(s)
@@ -1328,12 +1335,42 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 	if preFold {
 		seenPair = map[string]bool{}
 	}
+	scanOne := func(rows driver.Rows) (row, error) {
+		var rw row
+		err := rows.Scan(&rw.Index, &rw.Seen, &rw.NotBefore, &rw.NotAfter,
+			&rw.CN, &rw.Domain, &rw.Serial, &rw.O, &rw.Hostnames, &rw.Issuer, &rw.AKI, &rw.Fingerprint)
+		return rw, err
+	}
+	// procRow is the shared per-row pipeline - precert folding, cursor
+	// tracking, JSON decode, highlight terms. Callers must serialize:
+	// seenPair, count and the cursor are unsynchronized.
+	procRow := func(rw row) {
+		if seenPair != nil {
+			k := rw.Serial + "|" + rw.AKI
+			if seenPair[k] {
+				return
+			}
+			seenPair[k] = true
+		}
+		// phase-2 emits rows unsorted - the cursor must track the max
+		// index seen (with its last-seen domain for the row-level
+		// tiebreak), not whatever row happened to arrive last
+		if rw.Index >= lastIdx {
+			lastIdx, lastDom = rw.Index, rw.Domain
+		}
+		// decode once for JSON emitters; HTML emitters use the
+		// joined form below. Unbounded (names:) never reaches here.
+		json.Unmarshal([]byte(rw.Hostnames), &rw.Names)
+		rw.Hostnames = shortNames(rw.Hostnames, 200)
+		rw.Hl = terms
+		emitRow(rw)
+		count++
+	}
 	emit := func(rows driver.Rows, capRows bool) {
 		defer rows.Close()
 		for rows.Next() {
-			var rw row
-			if err := rows.Scan(&rw.Index, &rw.Seen, &rw.NotBefore, &rw.NotAfter,
-				&rw.CN, &rw.Domain, &rw.Serial, &rw.O, &rw.Hostnames, &rw.Issuer, &rw.AKI, &rw.Fingerprint); err != nil {
+			rw, err := scanOne(rows)
+			if err != nil {
 				qErr = "scan: " + err.Error()
 				return
 			}
@@ -1341,26 +1378,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 				haveNext = true // extra row only signals the next page
 				continue
 			}
-			if seenPair != nil {
-				k := rw.Serial + "|" + rw.AKI
-				if seenPair[k] {
-					continue
-				}
-				seenPair[k] = true
-			}
-			// phase-2 emits rows unsorted - the cursor must track the max
-			// index seen (with its last-seen domain for the row-level
-			// tiebreak), not whatever row happened to arrive last
-			if rw.Index >= lastIdx {
-				lastIdx, lastDom = rw.Index, rw.Domain
-			}
-			// decode once for JSON emitters; HTML emitters use the
-			// joined form below. Unbounded (names:) never reaches here.
-			json.Unmarshal([]byte(rw.Hostnames), &rw.Names)
-			rw.Hostnames = shortNames(rw.Hostnames, 200)
-			rw.Hl = terms
-			emitRow(rw)
-			count++
+			procRow(rw)
 		}
 		if qErr == "" {
 			if err := rows.Err(); err != nil {
@@ -1386,6 +1404,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 		// ORDER BY over giant hostnames strings blows server memory otherwise)
 		p1table := flagDBOr() + "." + flagTableOr()
 		p1where, p1args := where, args
+		p1mode := ""
 		switch {
 		case pq.pttbl != "":
 			// point-lookup aux table (serial/cn): the key ordering
@@ -1411,6 +1430,7 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 				p1args = append(p1args, after)
 			}
 			p1args = append(p1args, *flagLimit+1)
+			p1mode = "dom"
 		case pq.p1where != "" && flagIdxOr() != "":
 			// domain-only predicates scan the narrow certs_idx instead - its
 			// (cert_index, domain) sort order also lets ORDER BY cert_index
@@ -1423,41 +1443,121 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 				p1args = append(p1args, after)
 			}
 			p1args = append(p1args, *flagLimit+1)
+			p1mode = "idx"
 		}
 		status("phase 1: finding matching cert_index values")
 		// DISTINCT is load-bearing: cert_index repeats per SAN row in
 		// certs_idx/certs_dom, so a bare LIMIT would window rows, not
 		// distinct indexes - collapsing to few indexes per page and
 		// suppressing haveNext while more matches exist.
-		idxRows, err := chConn.Query(qctx,
-			`SELECT DISTINCT cert_index FROM `+p1table+`
-			 WHERE `+p1where+`
-			 ORDER BY cert_index ASC
-			 LIMIT ?`, p1args...)
 		var indexes []uint64
-		if err != nil {
-			qErr = err.Error()
-		} else {
-			for idxRows.Next() {
-				var ix uint64
-				if err := idxRows.Scan(&ix); err != nil {
-					qErr = "scan: " + err.Error()
-					break
-				}
-				if len(indexes) == 0 || indexes[len(indexes)-1] != ix {
+		var doms [][]string // in-scope domains per index, where the aux table carries them
+		haveDoms := false
+		switch p1mode {
+		case "dom":
+			// certs_dom carries the plain domain next to domain_rev: the
+			// server-side grouping costs nothing over the DISTINCT scan
+			// and hands phase 2 exact (domain, cert_index) seek pairs.
+			haveDoms = true
+			rows, err := chConn.Query(qctx,
+				`SELECT cert_index, groupArray(domain) FROM `+p1table+`
+				 WHERE `+p1where+`
+				 GROUP BY cert_index
+				 ORDER BY cert_index ASC
+				 LIMIT ?`, p1args...)
+			if err != nil {
+				qErr = err.Error()
+			} else {
+				for rows.Next() {
+					var ix uint64
+					var ds []string
+					if err := rows.Scan(&ix, &ds); err != nil {
+						qErr = "scan: " + err.Error()
+						break
+					}
 					indexes = append(indexes, ix)
+					doms = append(doms, ds)
 				}
-			}
-			if qErr == "" {
-				if err := idxRows.Err(); err != nil {
-					qErr = err.Error()
+				if qErr == "" {
+					if err := rows.Err(); err != nil {
+						qErr = err.Error()
+					}
 				}
+				rows.Close()
 			}
-			idxRows.Close()
+		case "idx":
+			// certs_idx rows arrive in (cert_index, domain) table order, so
+			// a cert's rows are contiguous: group them here and stop a page
+			// early instead of materializing the whole scan server-side.
+			// The LIMIT bind is dropped - the scan terminates once the page
+			// plus the haveNext sentinel are collected.
+			haveDoms = true
+			rows, err := chConn.Query(qctx,
+				`SELECT cert_index, domain FROM `+p1table+`
+				 WHERE `+p1where+`
+				 ORDER BY cert_index ASC`, p1args[:len(p1args)-1]...)
+			if err != nil {
+				qErr = err.Error()
+			} else {
+				pos := map[uint64]int{}
+				for rows.Next() {
+					var ix uint64
+					var d string
+					if err := rows.Scan(&ix, &d); err != nil {
+						qErr = "scan: " + err.Error()
+						break
+					}
+					if at, ok := pos[ix]; ok {
+						doms[at] = append(doms[at], d)
+						continue
+					}
+					if len(indexes) > *flagLimit {
+						break
+					}
+					pos[ix] = len(indexes)
+					indexes = append(indexes, ix)
+					doms = append(doms, []string{d})
+				}
+				if qErr == "" {
+					if err := rows.Err(); err != nil {
+						qErr = err.Error()
+					}
+				}
+				rows.Close()
+			}
+		default:
+			idxRows, err := chConn.Query(qctx,
+				`SELECT DISTINCT cert_index FROM `+p1table+`
+				 WHERE `+p1where+`
+				 ORDER BY cert_index ASC
+				 LIMIT ?`, p1args...)
+			if err != nil {
+				qErr = err.Error()
+			} else {
+				for idxRows.Next() {
+					var ix uint64
+					if err := idxRows.Scan(&ix); err != nil {
+						qErr = "scan: " + err.Error()
+						break
+					}
+					if len(indexes) == 0 || indexes[len(indexes)-1] != ix {
+						indexes = append(indexes, ix)
+					}
+				}
+				if qErr == "" {
+					if err := idxRows.Err(); err != nil {
+						qErr = err.Error()
+					}
+				}
+				idxRows.Close()
+			}
 		}
 		if qErr == "" && len(indexes) > *flagLimit {
 			haveNext = true
 			indexes = indexes[:*flagLimit]
+			if haveDoms {
+				doms = doms[:*flagLimit]
+			}
 		}
 		if len(indexes) > 0 {
 			lastIdx = indexes[len(indexes)-1]
@@ -1515,7 +1615,77 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 				}
 				emit(rows, false)
 			}
-			if len(indexes) > 1 && len(indexes) <= 16 {
+			if haveDoms {
+				// domain-resolved certs: phase 1 already knows each cert's
+				// in-scope domains, so the fetch is a pure primary-key
+				// equality (domain leads the certs sort key) with no
+				// certs_idx subselect and no bloom dependence. The queries
+				// are independent and latency-bound on this disk, so they
+				// run a few in parallel; rows still emit in cert_index
+				// order through the sequencer below, keeping the stream
+				// shape of the legacy serial loop.
+				slots := make([][]row, len(indexes))
+				serrs := make([]error, len(indexes))
+				dones := make([]chan struct{}, len(indexes))
+				sem := make(chan struct{}, 4)
+				var wg sync.WaitGroup
+				for i := range indexes {
+					dones[i] = make(chan struct{})
+					wg.Add(1)
+					go func(i int) {
+						defer wg.Done()
+						defer close(dones[i])
+						sem <- struct{}{}
+						defer func() { <-sem }()
+						if len(doms[i]) == 0 {
+							return
+						}
+						var qb strings.Builder
+						qb.WriteString("domain IN (")
+						for j, d := range doms[i] {
+							if j > 0 {
+								qb.WriteByte(',')
+							}
+							qb.WriteString(sqlQuote(d))
+						}
+						qb.WriteString(") AND cert_index = ")
+						qb.WriteString(strconv.FormatUint(indexes[i], 10))
+						rows, err := chConn.Query(qctx,
+							`SELECT `+cols+` FROM `+flagDBOr()+`.`+flagTableOr()+`
+							 WHERE `+p2+` AND `+qb.String(), p2a...)
+						if err != nil {
+							serrs[i] = err
+							return
+						}
+						defer rows.Close()
+						for rows.Next() {
+							rw, err := scanOne(rows)
+							if err != nil {
+								serrs[i] = err
+								return
+							}
+							slots[i] = append(slots[i], rw)
+						}
+						if err := rows.Err(); err != nil {
+							serrs[i] = err
+						}
+					}(i)
+				}
+				for i := range indexes {
+					<-dones[i]
+					if serrs[i] != nil {
+						if qErr == "" {
+							qErr = serrs[i].Error()
+						}
+						break
+					}
+					for _, rw := range slots[i] {
+						procRow(rw)
+					}
+				}
+				wg.Wait()
+				lastDom = "" // phase-2 rows are unordered; the cursor is cert_index-only here
+			} else if len(indexes) > 1 && len(indexes) <= 16 {
 				// small index sets: loop the proven equality shape per
 				// index instead of one big IN-list query. Key-analysis cost
 				// of an IN-list scales with set size x primary-index marks
