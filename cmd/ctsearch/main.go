@@ -815,6 +815,37 @@ func domScope(d string) (string, []any) {
 	return `domain_rev = ? OR startsWith(domain_rev, ?)`, []any{r, r + "."}
 }
 
+// ngramIndexed reports whether certs carries the i_dng trigram skip index.
+// Cached for 5 minutes: the probing query hits system tables only, and index
+// materialization completes asynchronously after the ALTER anyway.
+var ngramState struct {
+	sync.Mutex
+	at time.Time
+	ok bool
+}
+
+func ngramIndexed(ctx context.Context) bool {
+	ngramState.Lock()
+	defer ngramState.Unlock()
+	if time.Since(ngramState.at) < 5*time.Minute {
+		return ngramState.ok
+	}
+	// data_skipping_indices only lists an index once parts actually carry
+	// it, so this stays false during the MATERIALIZE window and the scan
+	// keeps using the certs_idx fallback until pruning really exists.
+	r2 := chConn.QueryRow(ctx,
+		`SELECT count() FROM system.data_skipping_indices WHERE database = ? AND table = ? AND name = 'i_dng'`,
+		flagDBOr(), flagTableOr())
+	var n int
+	ok := false
+	if err := r2.Scan(&n); err == nil {
+		ok = n > 0
+	}
+	ngramState.at = time.Now()
+	ngramState.ok = ok
+	return ok
+}
+
 // sqlQuote renders a string as a single-quoted SQL literal. Domains from
 // certs_dom/certs_idx are lowercase LDH in practice, but escape defensively
 // since the value is inlined into query text.
@@ -1435,15 +1466,32 @@ func runSearch(qctx context.Context, pq parsed, after uint64, afterd string, wcP
 			// domain-only predicates scan the narrow certs_idx instead - its
 			// (cert_index, domain) sort order also lets ORDER BY cert_index
 			// early-terminate at the LIMIT
-			p1table = flagIdxOr()
-			p1where = "(" + pq.p1where + ")"
-			p1args = append([]any{}, pq.p1args...)
-			if after > 0 {
-				p1where += " AND cert_index > ?"
-				p1args = append(p1args, after)
+			if ngramIndexed(qctx) {
+				// the trigram skip index lives on certs(domain): its
+				// pruning relies on domain-sorted granule locality,
+				// which certs_idx (ingestion-ordered) cannot offer.
+				// Falls back to the default DISTINCT execution - no
+				// streaming early termination, but pruned scans are
+				// cheap enough that paging rarely matters.
+				p1table = flagDBOr() + "." + flagTableOr()
+				p1where = "(" + pq.p1where + ")"
+				p1args = append([]any{}, pq.p1args...)
+				if after > 0 {
+					p1where += " AND cert_index > ?"
+					p1args = append(p1args, after)
+				}
+				p1args = append(p1args, *flagLimit+1)
+			} else {
+				p1table = flagIdxOr()
+				p1where = "(" + pq.p1where + ")"
+				p1args = append([]any{}, pq.p1args...)
+				if after > 0 {
+					p1where += " AND cert_index > ?"
+					p1args = append(p1args, after)
+				}
+				p1args = append(p1args, *flagLimit+1)
+				p1mode = "idx"
 			}
-			p1args = append(p1args, *flagLimit+1)
-			p1mode = "idx"
 		}
 		status("phase 1: finding matching cert_index values")
 		// DISTINCT is load-bearing: cert_index repeats per SAN row in
