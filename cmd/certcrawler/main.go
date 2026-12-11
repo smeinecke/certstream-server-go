@@ -568,7 +568,7 @@ func recordSeen(ctx context.Context, chConn clickhouse.Conn, db string, keys []s
 			sb.WriteString("'),")
 		}
 		in := strings.TrimSuffix(sb.String(), ",")
-		q := fmt.Sprintf("INSERT INTO %s.seen_certs SELECT arrayJoin([%s])", db, in)
+		q := fmt.Sprintf("INSERT INTO %s.seen_certs (h) SELECT arrayJoin([%s])", db, in)
 		if err := chConn.Exec(ctx, q); err != nil {
 			log.Printf("seen_certs insert failed: %v", err)
 		}
