@@ -138,27 +138,27 @@ var statsTpl = template.Must(template.New("stats").Funcs(template.FuncMap{
 <dl class="divide-y divide-slate-100 dark:divide-slate-800">
 <div class="px-4 py-3 sm:flex sm:gap-4">
 <dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">Certificate rows</dt>
-<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<dd class="mt-1 min-w-0 flex-1 sm:mt-0">
 <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><span class="text-lg font-semibold">{{compact .TotalCerts}}</span><span class="text-sm ui-muted">{{comma .TotalCerts}} rows</span></div>
 <div class="mt-1 text-sm ui-muted">{{if .MaxCertIndex}}max cert_index <a class="ui-link font-mono" href="cert/{{.MaxCertIndex}}">{{.MaxCertIndex}}</a>{{else}}max cert_index unavailable{{end}}</div>
 </dd>
 </div>
 <div class="px-4 py-3 sm:flex sm:gap-4">
 <dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">ctsearch table storage</dt>
-<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<dd class="mt-1 min-w-0 flex-1 sm:mt-0">
 <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">{{if .TotalStorageBytes}}<span class="text-lg font-semibold">{{fmtbytes (du .TotalStorageBytes)}}</span>{{else}}<span class="text-lg font-semibold">unavailable</span>{{end}}<span class="text-sm ui-muted">main table {{fmtbytes .StorageBytes}} in {{.ActiveParts}} active parts</span></div>
 <div class="mt-1 text-sm ui-muted">{{if .LastSeen.IsZero}}last seen unavailable{{else}}last seen <span class="font-mono">{{.LastSeen.Format "2006-01-02 15:04:05 UTC"}}</span>{{end}}</div>
 </dd>
 </div>
 <div class="px-4 py-3 sm:flex sm:gap-4">
 <dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">Estimated ingest</dt>
-<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<dd class="mt-1 min-w-0 flex-1 sm:mt-0">
 <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">{{if .Ingest15m}}<span class="text-lg font-semibold">{{rate (df .Ingest15m)}}</span>{{else}}<span class="text-lg font-semibold">unavailable</span>{{end}}<span class="text-sm ui-muted">15-minute rows/min estimate</span></div>
 </dd>
 </div>
 <div class="px-4 py-3 sm:flex sm:gap-4">
 <dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">Issuer attribution</dt>
-<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<dd class="mt-1 min-w-0 flex-1 sm:mt-0">
 <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><span class="text-lg font-semibold" title="{{comma .IssuedLeafs}}">{{human .IssuedLeafs}}</span><span class="text-sm ui-muted">leafs across {{comma .IssuerDNs}} issuer DNs</span></div>
 <div class="mt-1 text-sm ui-muted">coverage ratio <span class="font-mono">{{pct .IssuerCover}}</span></div>
 </dd>
@@ -166,7 +166,7 @@ var statsTpl = template.Must(template.New("stats").Funcs(template.FuncMap{
 </dl>
 </section>
 
-<div class="grid gap-3 xl:grid-cols-5">
+<div class="grid items-start gap-3 xl:grid-cols-5">
 <div class="ui-card p-4 xl:col-span-3">
 <div class="flex flex-wrap items-start justify-between gap-3">
 <div><h2 class="text-lg font-semibold">Ingestion rate estimate</h2><p class="mt-1 text-sm ui-muted">Rows in small recently modified active parts - heuristic, not exact insert accounting.</p></div>
@@ -193,7 +193,7 @@ var statsTpl = template.Must(template.New("stats").Funcs(template.FuncMap{
 </div>
 </div>
 
-<div class="grid gap-3 xl:grid-cols-3">
+<div class="grid items-start gap-3 xl:grid-cols-3">
 <div class="ui-card overflow-hidden xl:col-span-2">
 <div class="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800"><h2 class="text-lg font-semibold">Top issuers</h2><a class="ui-link text-sm" href="ca">all issuers &rarr;</a></div>
 <div class="tw"><table class="ui-table min-w-[48rem]">

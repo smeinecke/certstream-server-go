@@ -392,10 +392,10 @@ var logsTpl = template.Must(template.New("logs").Funcs(template.FuncMap{
 {{if .NoData}}<p class="err ui-card p-4">no ct_index data at {{.Path}} - certstream-server not running here?</p>{{end}}
 <div class="ui-card px-4 py-3">
 <dl class="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-<div class="flex items-baseline gap-2"><dt class="ui-muted">monitored logs</dt><dd class="ml-0 font-semibold">{{.Total}}</dd></div>
-<div class="flex items-baseline gap-2"><dt class="ui-muted">within lag threshold</dt><dd class="ml-0 font-semibold text-emerald-700 dark:text-emerald-300">{{.WithinThreshold}}</dd></div>
-<div class="flex items-baseline gap-2"><dt class="ui-muted">lagging</dt><dd class="ml-0 font-semibold text-red-700 dark:text-red-300">{{.Lagging}}</dd></div>
-<div class="flex items-baseline gap-2"><dt class="ui-muted">probe failed</dt><dd class="ml-0 font-semibold text-amber-700 dark:text-amber-300">{{.ProbeFailed}}</dd></div>
+<div class="flex items-baseline gap-2"><dt class="ui-muted">monitored logs</dt><dd class="font-semibold">{{.Total}}</dd></div>
+<div class="flex items-baseline gap-2"><dt class="ui-muted">within lag threshold</dt><dd class="font-semibold text-emerald-700 dark:text-emerald-300">{{.WithinThreshold}}</dd></div>
+<div class="flex items-baseline gap-2"><dt class="ui-muted">lagging</dt><dd class="font-semibold text-red-700 dark:text-red-300">{{.Lagging}}</dd></div>
+<div class="flex items-baseline gap-2"><dt class="ui-muted">probe failed</dt><dd class="font-semibold text-amber-700 dark:text-amber-300">{{.ProbeFailed}}</dd></div>
 </dl>
 <p class="mt-2 text-sm ui-muted">within-threshold means the tree probe succeeded and monitor lag is at most 1M entries; probe failures mean tree size is unavailable.</p>
 </div>
