@@ -370,16 +370,17 @@ func (r *rateLimiter) take(ctx context.Context) error {
 // ---- crawler ----
 
 type stats struct {
-	fetched         atomic.Int64
-	shortReads      atomic.Int64
-	parsed          atomic.Int64
-	typeSkip        atomic.Int64
-	parseErrors     atomic.Int64
-	inserted        atomic.Int64
-	retries         atomic.Int64
-	failed          atomic.Int64
-	verifyMismatch  atomic.Int64
-	verifyDiffShown atomic.Int64
+	fetched          atomic.Int64
+	shortReads       atomic.Int64
+	parsed           atomic.Int64
+	typeSkip         atomic.Int64
+	parseErrors      atomic.Int64
+	inserted         atomic.Int64
+	prefilterDropped atomic.Int64
+	retries          atomic.Int64
+	failed           atomic.Int64
+	verifyMismatch   atomic.Int64
+	verifyDiffShown  atomic.Int64
 }
 
 type groupResult struct {
@@ -420,6 +421,12 @@ var (
 	flagCHUser      = flag.String("clickhouse-user", "default", "ClickHouse user")
 	flagCHPass      = flag.String("clickhouse-password", "", "ClickHouse password")
 	flagCHPassFile  = flag.String("clickhouse-password-file", "", "File containing the ClickHouse password (overrides -clickhouse-password)")
+	flagCHHTTP      = flag.Bool("clickhouse-http", false, "Use HTTP protocol instead of native (8123 endpoints)")
+	flagPFDSN       = flag.String("prefilter-dsn", "", "Optional ClickHouse host:port of a LOCAL seen_certs copy as dedup prefilter")
+	flagPFDB        = flag.String("prefilter-database", "certstream", "Prefilter database")
+	flagPFUser      = flag.String("prefilter-user", "default", "Prefilter user")
+	flagPFPass      = flag.String("prefilter-password", "", "Prefilter password")
+	flagPFPassFile  = flag.String("prefilter-password-file", "", "File with prefilter password")
 	flagQuiet       = flag.Bool("quiet", false, "Do not write JSON entries to stdout")
 )
 
@@ -471,6 +478,9 @@ func fetchWithRetry(ctx context.Context, jsonClient *client.LogClient, limiter *
 // bounds concurrent ClickHouse batches - group completions arrive in waves and
 // an unbounded burst exhausts the driver conn pool (acquire conn timeout)
 var insertSem = make(chan struct{}, 24)
+
+// pfConn: optional local prefilter connection (nil = disabled)
+var pfConn clickhouse.Conn
 
 // dedupKey collapses precert/leaf pairs and multi-log copies of the same
 // cert: serial_number is unique per issuing key (authority_key_identifier),
@@ -865,7 +875,14 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 
 	// single insert per group - atomic, so the group is all-or-nothing
 	if len(rows) > 0 && chConn != nil {
-		rows, freshKeys := filterSeen(ctx, chConn, *flagCHDB, rows)
+		var freshKeys []string
+		if pfConn != nil {
+			before := len(rows)
+			rows, freshKeys = filterSeen(ctx, pfConn, *flagPFDB, rows)
+			st.prefilterDropped.Add(int64(before - len(rows)))
+		} else {
+			rows, freshKeys = filterSeen(ctx, chConn, *flagCHDB, rows)
+		}
 		if len(rows) == 0 {
 			res.lines = lines
 			res.done = []interval{g}
@@ -886,6 +903,9 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 		res.inserted = len(rows)
 		st.inserted.Add(int64(len(rows)))
 		recordSeen(ctx, chConn, *flagCHDB, freshKeys)
+		if pfConn != nil {
+			recordSeen(ctx, pfConn, *flagPFDB, freshKeys)
+		}
 	}
 	res.lines = lines
 	// done = group minus failed sub-ranges
@@ -1072,9 +1092,15 @@ func main() {
 		}
 		chPass = strings.TrimSpace(string(b))
 	}
+	chProto := clickhouse.Native
+	if *flagCHHTTP {
+		chProto = clickhouse.HTTP
+	}
+
 	if *flagCHDSN != "" {
 		chConn, err = clickhouse.Open(&clickhouse.Options{
-			Addr: []string{strings.TrimPrefix(strings.TrimPrefix(*flagCHDSN, "tcp://"), "clickhouse://")},
+			Protocol: chProto,
+			Addr:     []string{strings.TrimPrefix(strings.TrimPrefix(*flagCHDSN, "tcp://"), "clickhouse://")},
 			Auth: clickhouse.Auth{
 				Database: *flagCHDB,
 				Username: *flagCHUser,
@@ -1088,6 +1114,34 @@ func main() {
 		})
 		if err != nil {
 			log.Fatalf("Failed to connect to ClickHouse: %v", err)
+		}
+	}
+
+	if *flagPFDSN != "" {
+		pfPass := *flagPFPass
+		if *flagPFPassFile != "" {
+			b, rerr := os.ReadFile(*flagPFPassFile)
+			if rerr != nil {
+				log.Fatalf("prefilter-password-file: %v", rerr)
+			}
+			pfPass = strings.TrimSpace(string(b))
+		}
+		var err2 error
+		pfConn, err2 = clickhouse.Open(&clickhouse.Options{
+			Addr: []string{strings.TrimPrefix(strings.TrimPrefix(*flagPFDSN, "tcp://"), "clickhouse://")},
+			Auth: clickhouse.Auth{
+				Database: *flagPFDB,
+				Username: *flagPFUser,
+				Password: pfPass,
+			},
+			DialTimeout:     20 * time.Second,
+			MaxOpenConns:    32,
+			MaxIdleConns:    16,
+			ConnMaxLifetime: 10 * time.Minute,
+			Compression:     &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
+		})
+		if err2 != nil {
+			log.Fatalf("Failed to connect to prefilter ClickHouse: %v", err2)
 		}
 	}
 
