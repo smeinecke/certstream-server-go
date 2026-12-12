@@ -26,7 +26,7 @@ func TestUIFeatureTemplatesExecute(t *testing.T) {
 	}
 }
 
-func TestStatsTemplateChartsRenderCSSValues(t *testing.T) {
+func TestStatsTemplateBarsRenderCSSValues(t *testing.T) {
 	v15, v1h, v24 := 18400.0, 15700.0, 12800.0
 	total := uint64(1024 * 1024 * 1024)
 	count := 106
@@ -66,11 +66,10 @@ func TestStatsTemplateChartsRenderCSSValues(t *testing.T) {
 	}
 	out := b.String()
 	for _, want := range []string{
-		"background:conic-gradient",
 		"width:75.00%",
-		"height:100.00%",
+		"width:100.00%",
 		"50.0%",
-		"106 CT logs",
+		"Issuer attribution",
 		"certs_idx",
 	} {
 		if !strings.Contains(out, want) {

@@ -1918,11 +1918,11 @@ func searchShell(w http.ResponseWriter, r *http.Request) {
 	}
 	fmt.Fprintf(w, `<section class="ui-card overflow-hidden" aria-labelledby="results-title">
 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-<div><h2 id="results-title" class="text-xl font-black tracking-tight">Search results</h2><p class="mt-1 text-sm ui-muted">%s</p></div>
-<span class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-sm font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">streaming live</span>
+<div><h2 id="results-title" class="text-lg font-semibold tracking-tight">Search results</h2><p class="mt-1 text-sm ui-muted">%s</p></div>
+<span class="ui-badge">streaming live</span>
 </div>
 `, template.HTMLEscapeString(pq.kind))
-	io.WriteString(w, `<div id="ld" class="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-blue-50/70 px-5 py-3 text-sm font-semibold text-blue-950 dark:border-slate-800 dark:bg-blue-950/30 dark:text-blue-100"><span class="spin"></span>querying&hellip; <span id="elt" class="font-mono">0.0</span>s &mdash; <span id="st">starting</span></div>`+"\n"+
+	io.WriteString(w, `<div id="ld" class="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2.5 text-sm font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-200"><span class="spin"></span>querying&hellip; <span id="elt" class="font-mono">0.0</span>s &mdash; <span id="st">starting</span></div>`+"\n"+
 		`<div class="tw overflow-x-auto" id="tw"><table class="ui-table min-w-[72rem]">`+"\n"+resultTableHeader(pq)+"\n"+`<tbody id="rt"></tbody></table></div></section>`+"\n"+
 		`<script>var _t0=Date.now(),_tm=setInterval(function(){`+
 		`var e=document.getElementById('elt');`+
@@ -2015,7 +2015,7 @@ func searchSSE(w http.ResponseWriter, r *http.Request) {
 		func(nr nameRow) { sse.send("row", tplStr(nameRowTpl, nr)) },
 		func(s string) { sse.send("status", s) },
 		func(n string) {
-			sse.send("row", `<tr class="wcnote"><td colspan="9" class="ui-td px-5 py-3 text-sm font-semibold text-amber-900 dark:text-amber-200">`+template.HTMLEscapeString(n)+`</td></tr>`)
+			sse.send("row", `<tr class="wcnote"><td colspan="9" class="ui-td px-5 py-3 text-sm font-medium text-amber-900 dark:text-amber-200">`+template.HTMLEscapeString(n)+`</td></tr>`)
 		})
 	if qErr != "" {
 		sse.send("err", qErr)
@@ -2117,7 +2117,7 @@ func searchInline(w http.ResponseWriter, r *http.Request) {
 	}
 	fl, _ := w.(http.Flusher)
 	fmt.Fprintf(w, `<section class="ui-card overflow-hidden" aria-labelledby="results-title">
-<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h2 id="results-title" class="text-xl font-black tracking-tight">Search results</h2><p class="mt-1 text-sm ui-muted">%s</p></div>
+<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h2 id="results-title" class="text-lg font-semibold tracking-tight">Search results</h2><p class="mt-1 text-sm ui-muted">%s</p></div>
 `, template.HTMLEscapeString(pq.kind))
 	io.WriteString(w, `<div class="tw overflow-x-auto" id="tw"><table class="ui-table min-w-[72rem]">`+"\n"+resultTableHeader(pq)+"\n<tbody>\n")
 	if fl != nil {
@@ -2143,7 +2143,7 @@ func searchInline(w http.ResponseWriter, r *http.Request) {
 			}
 		}, nil,
 		func(nt string) {
-			fmt.Fprintf(w, `<tr class="wcnote"><td colspan="9" class="ui-td px-5 py-3 text-sm font-semibold text-amber-900 dark:text-amber-200">%s</td></tr>`, template.HTMLEscapeString(nt))
+			fmt.Fprintf(w, `<tr class="wcnote"><td colspan="9" class="ui-td px-5 py-3 text-sm font-medium text-amber-900 dark:text-amber-200">%s</td></tr>`, template.HTMLEscapeString(nt))
 		})
 
 	if qErr != "" {

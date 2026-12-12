@@ -386,37 +386,39 @@ var logsTpl = template.Must(template.New("logs").Funcs(template.FuncMap{
 	"statusTitle": statusTitle, "syncedTitle": syncedTitle,
 }).Parse(`<section class="space-y-5" aria-labelledby="logs-title">
 <div>
-<div class="text-sm font-extrabold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-300">Ingestion monitor</div>
-<h1 id="logs-title" class="mt-1 text-3xl font-black tracking-tight text-slate-950 dark:text-white">CT log coverage</h1>
-<p class="mt-2 max-w-3xl text-base leading-7 text-slate-600 dark:text-slate-300">Positions from certstream-server's recovery file; tree sizes probed live and cached for five minutes.</p>
+<h1 id="logs-title" class="text-2xl font-semibold tracking-tight text-slate-950 dark:text-white">CT log coverage</h1>
+<p class="mt-1 max-w-3xl text-sm leading-6 text-slate-600 dark:text-slate-300">Positions from certstream-server's recovery file; tree sizes probed live and cached for five minutes.</p>
 </div>
 {{if .NoData}}<p class="err ui-card p-4">no ct_index data at {{.Path}} - certstream-server not running here?</p>{{end}}
-<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-<div class="ui-card p-4"><div class="text-sm font-bold ui-muted">monitored logs</div><div class="mt-2 text-2xl font-black">{{.Total}}</div></div>
-<div class="ui-card p-4"><div class="text-sm font-bold ui-muted">within lag threshold</div><div class="mt-2 text-2xl font-black text-emerald-700 dark:text-emerald-300">{{.WithinThreshold}}</div><div class="mt-1 text-sm ui-muted">probe succeeded; monitor lag at most 1M entries</div></div>
-<div class="ui-card p-4"><div class="text-sm font-bold ui-muted">lagging</div><div class="mt-2 text-2xl font-black text-red-700 dark:text-red-300">{{.Lagging}}</div><div class="mt-1 text-sm ui-muted">lag above 1M entries</div></div>
-<div class="ui-card p-4"><div class="text-sm font-bold ui-muted">probe failed</div><div class="mt-2 text-2xl font-black text-amber-700 dark:text-amber-300">{{.ProbeFailed}}</div><div class="mt-1 text-sm ui-muted">tree size unavailable</div></div>
+<div class="ui-card px-4 py-3">
+<dl class="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+<div class="flex items-baseline gap-2"><dt class="ui-muted">monitored logs</dt><dd class="ml-0 font-semibold">{{.Total}}</dd></div>
+<div class="flex items-baseline gap-2"><dt class="ui-muted">within lag threshold</dt><dd class="ml-0 font-semibold text-emerald-700 dark:text-emerald-300">{{.WithinThreshold}}</dd></div>
+<div class="flex items-baseline gap-2"><dt class="ui-muted">lagging</dt><dd class="ml-0 font-semibold text-red-700 dark:text-red-300">{{.Lagging}}</dd></div>
+<div class="flex items-baseline gap-2"><dt class="ui-muted">probe failed</dt><dd class="ml-0 font-semibold text-amber-700 dark:text-amber-300">{{.ProbeFailed}}</dd></div>
+</dl>
+<p class="mt-2 text-sm ui-muted">within-threshold means the tree probe succeeded and monitor lag is at most 1M entries; probe failures mean tree size is unavailable.</p>
 </div>
 <section class="ui-card overflow-hidden" aria-label="per-log coverage table">
-<div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-<div><h2 class="text-xl font-black tracking-tight">Per-log positions</h2><p class="mt-1 text-sm ui-muted">Sorted by operator, worst lag first inside each operator. Auto-refresh every 60s.</p></div>
-<span class="rounded-full bg-slate-100 px-3 py-1 text-sm font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">tree probes cached 5 min</span>
+<div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+<div><h2 class="text-lg font-semibold">Per-log positions</h2><p class="mt-1 text-sm ui-muted">Sorted by operator, worst lag first inside each operator. Auto-refresh every 60s.</p></div>
+<span class="ui-badge">tree probes cached 5 min</span>
 </div>
-<div class="tw overflow-x-auto"><table class="ui-table">
+<div class="tw overflow-x-auto"><table class="ui-table min-w-[64rem]">
 <thead><tr><th class="ui-th px-5" data-sort="asc">operator</th><th class="ui-th" data-sort="asc">log</th><th class="ui-th text-right" data-sort="desc">tree size</th><th class="ui-th" data-sort="asc" data-default>coverage</th><th class="ui-th" data-sort="asc">status</th><th class="ui-th" data-sort="asc">synced</th><th class="ui-th" data-sort="asc">protocol</th></tr></thead>
 <tbody>
 {{range .Entries}}<tr class="ui-row">
 <td class="ui-td opcell px-5">{{if .Operator}}{{.Operator}}{{else}}<span class="ui-muted">ungrouped</span>{{end}}</td>
 <td class="ui-td break-all"><span title="{{.URL}}">{{if .Desc}}{{.Desc}}{{else}}<span class="font-mono">{{.URL}}</span>{{end}}</span></td>
 <td class="ui-td text-right font-mono"{{if .SthOK}} data-v="{{.TreeSize}}"{{end}}>{{if .SthOK}}<span title="{{.TreeSize}}">{{human .TreeSize}}</span>{{else}}<span class="ui-muted">{{if .ProbeErr}}probe failed{{else}}-{{end}}</span>{{end}}</td>
-<td class="ui-td"{{if .TrueCovPct}} data-v="{{pctNum (df .TrueCovPct)}}"{{end}}>{{if .TrueCovPct}}<div class="flex min-w-28 items-center gap-2" title="lag {{human64 .Lag}} entries" role="progressbar" aria-label="coverage for {{.URL}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{pctNum (df .TrueCovPct)}}"><div class="ui-track flex-1"><div class="h-2.5 rounded-full {{coverageClass (df .TrueCovPct)}}" style="width:{{cssPct (df .TrueCovPct)}}"></div></div><span class="w-14 text-right text-sm font-black">{{.TrueCov}}</span></div>{{else}}<span class="ui-muted">-</span>{{end}}</td>
-<td class="ui-td whitespace-nowrap"><span class="font-black {{.StatusCls}}" title="{{statusTitle .Status}}">{{if .Status}}{{.Status}}{{else}}-{{end}}</span></td>
-<td class="ui-td whitespace-nowrap"><span class="font-black {{.SyncedCls}}" title="{{syncedTitle .Synced}}">{{if .Synced}}{{.Synced}}{{else}}-{{end}}</span></td>
+<td class="ui-td"{{if .TrueCovPct}} data-v="{{pctNum (df .TrueCovPct)}}"{{end}}>{{if .TrueCovPct}}<div class="flex min-w-28 items-center gap-2" title="lag {{human64 .Lag}} entries" role="progressbar" aria-label="coverage for {{.URL}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{pctNum (df .TrueCovPct)}}"><div class="ui-track flex-1"><div class="h-2 rounded-sm {{coverageClass (df .TrueCovPct)}}" style="width:{{cssPct (df .TrueCovPct)}}"></div></div><span class="w-14 text-right text-sm font-medium">{{.TrueCov}}</span></div>{{else}}<span class="ui-muted">-</span>{{end}}</td>
+<td class="ui-td whitespace-nowrap"><span class="font-medium {{.StatusCls}}" title="{{statusTitle .Status}}">{{if .Status}}{{.Status}}{{else}}-{{end}}</span></td>
+<td class="ui-td whitespace-nowrap"><span class="font-medium {{.SyncedCls}}" title="{{syncedTitle .Synced}}">{{if .Synced}}{{.Synced}}{{else}}-{{end}}</span></td>
 <td class="ui-td whitespace-nowrap"><span class="font-mono text-sm ui-muted">{{if .Proto}}{{.Proto}}{{else}}-{{end}}</span></td>
 </tr>
 {{end}}</tbody></table></div>
 </section>
-<div class="ui-card p-4"><p class="ui-hint">positions come from certstream-server's recovery file; tree sizes are probed live (get-sth/checkpoint, cached 5min). Coverage unions the contiguous monitor tail with crawler done-ranges; tree sizes are abbreviated (hover for exact values). Within-threshold does not imply complete crawler coverage. Ingestion problems surface at the top of each operator group.</p></div>
+<p class="ui-hint">positions come from certstream-server's recovery file; tree sizes are probed live (get-sth/checkpoint, cached 5min). Coverage unions the contiguous monitor tail with crawler done-ranges; tree sizes are abbreviated (hover for exact values). Within-threshold does not imply complete crawler coverage. Ingestion problems surface at the top of each operator group.</p>
 <meta http-equiv="refresh" content="60">
 </section>`))
 

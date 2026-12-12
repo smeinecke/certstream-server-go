@@ -124,92 +124,96 @@ func recoverySnapshot(path string) (*int, *int64) {
 
 var statsTpl = template.Must(template.New("stats").Funcs(template.FuncMap{
 	"compact": compactUint, "comma": commaUint, "human": compactUint, "fmtbytes": formatBytes,
-	"rate": formatRate, "pct": formatPct, "cssPct": cssPct, "donut": donutStyle,
+	"rate": formatRate, "pct": formatPct, "cssPct": cssPct,
 	"df": derefFloat, "du": derefUint, "di": derefInt, "di64": derefInt64,
-	"relPct": relPct, "ratioPct": ratioPct, "chartColor": chartColor,
+	"relPct": relPct, "ratioPct": ratioPct,
 	"issuerCN": issuerCN, "qhref": qhref, "age": formatAge,
 }).Parse(`<section class="space-y-5" aria-labelledby="stats-title">
 <div>
-<div class="text-sm font-extrabold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-300">Dataset statistics</div>
-<h1 id="stats-title" class="mt-1 text-3xl font-black tracking-tight text-slate-950 dark:text-white">Operations dashboard</h1>
-<p class="mt-2 max-w-3xl text-base leading-7 text-slate-600 dark:text-slate-300">Cheap metadata and small aggregate tables only - no certificate-table scans beyond the legacy count and maximum-index lookup.</p>
+<h1 id="stats-title" class="text-2xl font-semibold tracking-tight text-slate-950 dark:text-white">Operations dashboard</h1>
+<p class="mt-1 max-w-3xl text-sm leading-6 text-slate-600 dark:text-slate-300">Dataset metadata and ingest coverage from bounded metadata queries - no certificate-table scans beyond the legacy count and maximum-index lookup.</p>
 </div>
 
-<div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-<div class="ui-card p-5">
-<div class="text-sm font-bold ui-muted">Certificate rows</div>
-<div class="mt-3 text-3xl font-black tracking-tight">{{compact .TotalCerts}}</div>
-<div class="mt-1 text-sm ui-muted">{{comma .TotalCerts}} rows</div>
-<div class="mt-4 border-t border-slate-100 pt-3 text-sm dark:border-slate-800">{{if .MaxCertIndex}}max cert_index <a class="ui-link font-mono" href="cert/{{.MaxCertIndex}}">{{.MaxCertIndex}}</a>{{else}}max cert_index unavailable{{end}}</div>
+<section class="ui-card" aria-label="dataset overview">
+<dl class="divide-y divide-slate-100 dark:divide-slate-800">
+<div class="px-4 py-3 sm:flex sm:gap-4">
+<dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">Certificate rows</dt>
+<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><span class="text-lg font-semibold">{{compact .TotalCerts}}</span><span class="text-sm ui-muted">{{comma .TotalCerts}} rows</span></div>
+<div class="mt-1 text-sm ui-muted">{{if .MaxCertIndex}}max cert_index <a class="ui-link font-mono" href="cert/{{.MaxCertIndex}}">{{.MaxCertIndex}}</a>{{else}}max cert_index unavailable{{end}}</div>
+</dd>
 </div>
-<div class="ui-card p-5">
-<div class="text-sm font-bold ui-muted">ctsearch table storage</div>
-{{if .TotalStorageBytes}}<div class="mt-3 text-3xl font-black tracking-tight">{{fmtbytes (du .TotalStorageBytes)}}</div>{{else}}<div class="mt-3 text-3xl font-black tracking-tight">unavailable</div>{{end}}
-<div class="mt-1 text-sm ui-muted">main table {{fmtbytes .StorageBytes}} in {{.ActiveParts}} active parts</div>
-<div class="mt-4 border-t border-slate-100 pt-3 text-sm dark:border-slate-800">{{if .LastSeen.IsZero}}last seen unavailable{{else}}last seen <span class="font-mono">{{.LastSeen.Format "2006-01-02 15:04:05 UTC"}}</span>{{end}}</div>
+<div class="px-4 py-3 sm:flex sm:gap-4">
+<dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">ctsearch table storage</dt>
+<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">{{if .TotalStorageBytes}}<span class="text-lg font-semibold">{{fmtbytes (du .TotalStorageBytes)}}</span>{{else}}<span class="text-lg font-semibold">unavailable</span>{{end}}<span class="text-sm ui-muted">main table {{fmtbytes .StorageBytes}} in {{.ActiveParts}} active parts</span></div>
+<div class="mt-1 text-sm ui-muted">{{if .LastSeen.IsZero}}last seen unavailable{{else}}last seen <span class="font-mono">{{.LastSeen.Format "2006-01-02 15:04:05 UTC"}}</span>{{end}}</div>
+</dd>
 </div>
-<div class="ui-card p-5">
-<div class="text-sm font-bold ui-muted">Estimated ingest</div>
-{{if .Ingest15m}}<div class="mt-3 text-3xl font-black tracking-tight">{{rate (df .Ingest15m)}}</div>{{else}}<div class="mt-3 text-3xl font-black tracking-tight">unavailable</div>{{end}}
-<div class="mt-1 text-sm ui-muted">15-minute rows/min estimate</div>
-<div class="mt-4 border-t border-slate-100 pt-3 text-sm dark:border-slate-800">small recently modified parts; merges and batching affect the estimate</div>
+<div class="px-4 py-3 sm:flex sm:gap-4">
+<dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">Estimated ingest</dt>
+<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">{{if .Ingest15m}}<span class="text-lg font-semibold">{{rate (df .Ingest15m)}}</span>{{else}}<span class="text-lg font-semibold">unavailable</span>{{end}}<span class="text-sm ui-muted">15-minute rows/min estimate</span></div>
+</dd>
 </div>
-<div class="ui-card p-5">
-<div class="flex items-center gap-4">
-<div class="grid h-20 w-20 shrink-0 place-items-center rounded-full" style="{{donut .IssuerCover}}" aria-hidden="true"><div class="grid h-14 w-14 place-items-center rounded-full bg-white text-sm font-black dark:bg-slate-900">{{pct .IssuerCover}}</div></div>
-<div><div class="text-sm font-bold ui-muted">Issuer coverage</div><div class="mt-1 text-2xl font-black">{{pct .IssuerCover}}</div></div>
+<div class="px-4 py-3 sm:flex sm:gap-4">
+<dt class="text-sm font-medium ui-muted sm:w-40 sm:shrink-0">Issuer attribution</dt>
+<dd class="ml-0 mt-1 min-w-0 flex-1 sm:mt-0">
+<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1"><span class="text-lg font-semibold" title="{{comma .IssuedLeafs}}">{{human .IssuedLeafs}}</span><span class="text-sm ui-muted">leafs across {{comma .IssuerDNs}} issuer DNs</span></div>
+<div class="mt-1 text-sm ui-muted">coverage ratio <span class="font-mono">{{pct .IssuerCover}}</span></div>
+</dd>
 </div>
-<div class="mt-4 text-sm ui-muted"><span title="{{comma .IssuedLeafs}}">{{human .IssuedLeafs}}</span> leafs across {{comma .IssuerDNs}} issuer DNs</div>
-</div>
-</div>
+</dl>
+</section>
 
-<div class="grid gap-4 xl:grid-cols-5">
-<div class="ui-card p-5 xl:col-span-3">
+<div class="grid gap-3 xl:grid-cols-5">
+<div class="ui-card p-4 xl:col-span-3">
 <div class="flex flex-wrap items-start justify-between gap-3">
-<div><h2 class="text-lg font-black">Ingestion rate estimate</h2><p class="mt-1 text-sm ui-muted">Rows in small recently modified active parts - heuristic, not exact insert accounting.</p></div>
-<span class="rounded-full bg-slate-100 px-3 py-1 text-sm font-extrabold text-slate-600 dark:bg-slate-800 dark:text-slate-300">part metadata</span>
+<div><h2 class="text-lg font-semibold">Ingestion rate estimate</h2><p class="mt-1 text-sm ui-muted">Rows in small recently modified active parts - heuristic, not exact insert accounting.</p></div>
+<span class="ui-badge">part metadata</span>
 </div>
-<div class="mt-6 grid grid-cols-3 gap-4">
-<div><div class="flex h-32 items-end justify-center rounded-2xl bg-slate-50 p-3 dark:bg-slate-950"><div class="w-full rounded-t-xl bg-blue-600" style="height:{{if .Ingest15m}}{{cssPct (ratioPct (df .Ingest15m) .IngestMax)}}{{else}}0%{{end}}"></div></div><div class="mt-3 text-center"><div class="font-black">{{if .Ingest15m}}{{rate (df .Ingest15m)}}{{else}}unavailable{{end}}</div><div class="text-sm font-semibold ui-muted">15 min window</div></div></div>
-<div><div class="flex h-32 items-end justify-center rounded-2xl bg-slate-50 p-3 dark:bg-slate-950"><div class="w-full rounded-t-xl bg-cyan-500" style="height:{{if .Ingest1h}}{{cssPct (ratioPct (df .Ingest1h) .IngestMax)}}{{else}}0%{{end}}"></div></div><div class="mt-3 text-center"><div class="font-black">{{if .Ingest1h}}{{rate (df .Ingest1h)}}{{else}}unavailable{{end}}</div><div class="text-sm font-semibold ui-muted">1 hour window</div></div></div>
-<div><div class="flex h-32 items-end justify-center rounded-2xl bg-slate-50 p-3 dark:bg-slate-950"><div class="w-full rounded-t-xl bg-slate-400" style="height:{{if .Ingest24h}}{{cssPct (ratioPct (df .Ingest24h) .IngestMax)}}{{else}}0%{{end}}"></div></div><div class="mt-3 text-center"><div class="font-black">{{if .Ingest24h}}{{rate (df .Ingest24h)}}{{else}}unavailable{{end}}</div><div class="text-sm font-semibold ui-muted">24 hour window</div></div></div>
+<div class="mt-5 space-y-3">
+<div class="flex items-center gap-3"><span class="w-20 shrink-0 text-sm font-medium ui-muted">15 min</span><div class="ui-track flex-1"><div class="h-2 rounded-sm bg-blue-600" style="width:{{if .Ingest15m}}{{cssPct (ratioPct (df .Ingest15m) .IngestMax)}}{{else}}0%{{end}}"></div></div><span class="w-24 text-right font-mono text-sm font-medium">{{if .Ingest15m}}{{rate (df .Ingest15m)}}{{else}}unavailable{{end}}</span></div>
+<div class="flex items-center gap-3"><span class="w-20 shrink-0 text-sm font-medium ui-muted">1 hour</span><div class="ui-track flex-1"><div class="h-2 rounded-sm bg-blue-600" style="width:{{if .Ingest1h}}{{cssPct (ratioPct (df .Ingest1h) .IngestMax)}}{{else}}0%{{end}}"></div></div><span class="w-24 text-right font-mono text-sm font-medium">{{if .Ingest1h}}{{rate (df .Ingest1h)}}{{else}}unavailable{{end}}</span></div>
+<div class="flex items-center gap-3"><span class="w-20 shrink-0 text-sm font-medium ui-muted">24 hour</span><div class="ui-track flex-1"><div class="h-2 rounded-sm bg-blue-600" style="width:{{if .Ingest24h}}{{cssPct (ratioPct (df .Ingest24h) .IngestMax)}}{{else}}0%{{end}}"></div></div><span class="w-24 text-right font-mono text-sm font-medium">{{if .Ingest24h}}{{rate (df .Ingest24h)}}{{else}}unavailable{{end}}</span></div>
 </div>
 </div>
 
-<div class="ui-card p-5 xl:col-span-2">
-<h2 class="text-lg font-black">Storage distribution</h2>
+<div class="ui-card p-4 xl:col-span-2">
+<h2 class="text-lg font-semibold">Storage distribution</h2>
 <p class="mt-1 text-sm ui-muted">ctsearch tables by on-disk bytes, from storage-part metadata.</p>
 {{if .TableStorageOK}}{{if .TableStorage}}
-<div class="mt-6 flex h-5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" aria-hidden="true">{{range $i, $t := .TableStorage}}<div class="{{chartColor $i}}" style="width:{{cssPct $t.SharePct}}" title="{{$t.Name}} {{pct $t.SharePct}}"></div>{{end}}</div>
-<div class="mt-5 space-y-3 text-sm">{{range $i, $t := .TableStorage}}
-<div class="flex items-center gap-3"><span class="h-3 w-3 rounded-sm {{chartColor $i}}"></span><span class="w-32 truncate font-mono font-semibold" title="{{$t.Name}}">{{$t.Name}}</span><div class="ui-track flex-1"><div class="h-2.5 rounded-full {{chartColor $i}}" style="width:{{cssPct $t.SharePct}}"></div></div><span class="w-24 text-right font-bold">{{fmtbytes $t.BytesOnDisk}}</span></div>
-<div class="pl-6 text-sm ui-muted"><span title="{{comma $t.Rows}}">{{human $t.Rows}}</span> rows · {{$t.ActiveParts}} parts · {{fmtbytes $t.CompressedBytes}} compressed data · {{pct $t.SharePct}}</div>
+<div class="mt-4 space-y-3 text-sm">{{range $t := .TableStorage}}
+<div>
+<div class="flex items-center gap-3"><span class="w-24 shrink-0 truncate font-mono font-medium sm:w-32" title="{{$t.Name}}">{{$t.Name}}</span><div class="ui-track flex-1"><div class="h-2 rounded-sm bg-blue-600" style="width:{{cssPct $t.SharePct}}"></div></div><span class="w-20 shrink-0 text-right font-mono font-medium sm:w-24">{{fmtbytes $t.BytesOnDisk}}</span></div>
+<div class="mt-1 text-sm ui-muted"><span title="{{comma $t.Rows}}">{{human $t.Rows}}</span> rows · {{$t.ActiveParts}} parts · {{fmtbytes $t.CompressedBytes}} compressed data · {{pct $t.SharePct}}</div>
+</div>
 {{end}}</div>
-{{else}}<p class="mt-5 text-sm ui-muted">No active parts found for the in-scope ctsearch tables.</p>{{end}}{{else}}<p class="mt-5 text-sm ui-muted">storage distribution unavailable</p>{{end}}
+{{else}}<p class="mt-4 text-sm ui-muted">No active parts found for the in-scope ctsearch tables.</p>{{end}}{{else}}<p class="mt-4 text-sm ui-muted">storage distribution unavailable</p>{{end}}
 </div>
 </div>
 
-<div class="grid gap-4 xl:grid-cols-3">
+<div class="grid gap-3 xl:grid-cols-3">
 <div class="ui-card overflow-hidden xl:col-span-2">
-<div class="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h2 class="text-lg font-black">Top issuers</h2><a class="ui-link text-sm" href="ca">all issuers &rarr;</a></div>
+<div class="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800"><h2 class="text-lg font-semibold">Top issuers</h2><a class="ui-link text-sm" href="ca">all issuers &rarr;</a></div>
 <div class="tw"><table class="ui-table min-w-[48rem]">
 <thead><tr><th class="ui-th px-5" data-sort="asc">issuer</th><th class="ui-th text-right" data-sort="desc" data-default>leafs</th><th class="ui-th" data-sort="asc">first seen</th><th class="ui-th" data-sort="desc">last seen</th><th class="ui-th pl-6">share of all issued leafs</th></tr></thead>
-<tbody>{{range $i, $c := .TopIssuers}}<tr class="ui-row">
+<tbody>{{range $c := .TopIssuers}}<tr class="ui-row">
 <td class="ui-td px-5 break-all">{{if $c.Name}}<a class="ui-link" href="search?q={{qhref "issuer:" (issuerCN $c.Name)}}">{{$c.Name}}</a>{{else}}<span class="ui-muted">(empty issuer DN)</span>{{end}}</td>
 <td class="ui-td text-right font-mono" data-v="{{$c.Leafs}}"><span title="{{comma $c.Leafs}}">{{human $c.Leafs}}</span></td>
 <td class="ui-td whitespace-nowrap font-mono" data-v="{{$c.FirstSeen.Unix}}">{{$c.FirstSeen.Format "2006-01-02"}}</td>
 <td class="ui-td whitespace-nowrap font-mono" data-v="{{$c.LastSeen.Unix}}">{{$c.LastSeen.Format "2006-01-02"}}</td>
-<td class="ui-td pl-6"><div class="flex min-w-44 items-center gap-2"><div class="ui-track w-40"><div class="h-2.5 rounded-full {{chartColor $i}}" style="width:{{cssPct (relPct $c.Leafs $.MaxIssuerLeafs)}}"></div></div><span class="text-sm font-bold">{{pct $c.SharePct}}</span></div></td>
+<td class="ui-td pl-6"><div class="flex min-w-44 items-center gap-2"><div class="ui-track w-40"><div class="h-2 rounded-sm bg-blue-600" style="width:{{cssPct (relPct $c.Leafs $.MaxIssuerLeafs)}}"></div></div><span class="text-sm font-medium">{{pct $c.SharePct}}</span></div></td>
 </tr>{{end}}</tbody></table></div>
 </div>
 
-<div class="ui-card p-5">
-<h2 class="text-lg font-black">Recovery snapshot</h2>
-<div class="mt-5 space-y-4">
-{{if .MonitoredLogCount}}<div class="rounded-2xl bg-blue-50 p-4 dark:bg-blue-950/40"><div class="font-black text-blue-950 dark:text-blue-100">{{di .MonitoredLogCount}} CT logs</div><div class="text-sm font-semibold text-blue-700 dark:text-blue-300">positions in the recovery file</div></div>{{else}}<div class="rounded-2xl bg-slate-50 p-4 dark:bg-slate-950/60"><div class="font-black">log count unavailable</div><div class="text-sm font-semibold ui-muted">recovery file missing or malformed</div></div>{{end}}
-{{if .RecoveryFileAgeSeconds}}<div class="rounded-2xl border border-slate-200 p-4 dark:border-slate-800"><div class="flex justify-between gap-3 text-sm"><span class="font-semibold ui-muted">snapshot age</span><b class="font-mono">{{age (di64 .RecoveryFileAgeSeconds)}}</b></div></div>{{else}}<div class="rounded-2xl border border-slate-200 p-4 dark:border-slate-800 text-sm ui-muted">snapshot age unavailable</div>{{end}}
-<a class="ui-btn w-full" href="logs">inspect live log coverage</a>
+<div class="ui-card p-4">
+<h2 class="text-lg font-semibold">Recovery snapshot</h2>
+<div class="mt-4 space-y-3 text-sm">
+<div class="flex items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800"><span class="ui-muted">CT logs</span><span class="font-mono font-medium">{{if .MonitoredLogCount}}{{di .MonitoredLogCount}}{{else}}unavailable{{end}}</span></div>
+<div class="flex items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800"><span class="ui-muted">snapshot age</span><span class="font-mono font-medium">{{if .RecoveryFileAgeSeconds}}{{age (di64 .RecoveryFileAgeSeconds)}}{{else}}unavailable{{end}}</span></div>
 </div>
+<a class="ui-btn mt-4 w-full" href="logs">inspect live log coverage</a>
 </div>
 </div>
 

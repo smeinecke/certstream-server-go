@@ -42,12 +42,6 @@ func cssPct(v float64) template.CSS {
 	return template.CSS(strconv.FormatFloat(clampPct(v), 'f', 2, 64) + "%")
 }
 
-func donutStyle(v float64) template.CSS {
-	p := clampPct(v)
-	n := strconv.FormatFloat(p, 'f', 2, 64)
-	return template.CSS("background:conic-gradient(#2563eb 0 " + n + "%,rgba(148,163,184,.28) " + n + "% 100%)")
-}
-
 func derefFloat(v *float64) float64 {
 	if v == nil {
 		return 0
@@ -177,11 +171,6 @@ func coverageClass(v float64) string {
 	default:
 		return "bg-red-500"
 	}
-}
-
-func chartColor(i int) string {
-	colors := []string{"bg-blue-600", "bg-cyan-500", "bg-violet-500", "bg-amber-500", "bg-emerald-500", "bg-slate-400"}
-	return colors[i%len(colors)]
 }
 
 func trunc(s string, n int) string {

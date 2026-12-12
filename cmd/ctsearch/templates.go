@@ -107,52 +107,51 @@ else arm();
 </script>
 <base href="{{.Base}}"><link rel="stylesheet" href="app.css?v={{cssver}}"></head>
 <body class="bg-slate-100 font-sans text-base text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
-<a href="#content" class="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-3 focus:z-50 focus:rounded-xl focus:bg-blue-600 focus:px-4 focus:py-2 focus:font-bold focus:text-white">Skip to content</a>
+<a href="#content" class="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-3 focus:z-50 focus:rounded-md focus:bg-blue-600 focus:px-4 focus:py-2 focus:font-medium focus:text-white">Skip to content</a>
 <div class="min-h-screen">
-<header class="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-900/90">
+<header class="sticky top-0 z-30 border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
 <div class="mx-auto flex min-h-16 max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2">
 <a href="" class="flex items-center gap-3 text-slate-950 no-underline dark:text-white" aria-label="ctsearch home">
-<span class="grid h-9 w-9 place-items-center rounded-xl bg-blue-600 font-black text-white">ct</span>
-<span class="text-lg font-black tracking-tight">ctsearch</span>
+<span class="grid h-8 w-8 place-items-center rounded-md bg-blue-600 text-sm font-semibold text-white">ct</span>
+<span class="text-base font-semibold tracking-tight">ctsearch</span>
 </a>
-<nav class="order-3 flex w-full items-center gap-1 overflow-x-auto pb-1 text-sm font-semibold md:order-none md:w-auto md:pb-0" aria-label="Primary">
-<a class="{{if eq .Active "search"}}rounded-lg bg-blue-50 px-3 py-2 text-blue-700 no-underline dark:bg-blue-950 dark:text-blue-200{{else}}rounded-lg px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "search"}} aria-current="page"{{end}} href="">Search</a>
-<a class="{{if eq .Active "stats"}}rounded-lg bg-blue-50 px-3 py-2 text-blue-700 no-underline dark:bg-blue-950 dark:text-blue-200{{else}}rounded-lg px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "stats"}} aria-current="page"{{end}} href="stats">Stats</a>
-<a class="{{if eq .Active "logs"}}rounded-lg bg-blue-50 px-3 py-2 text-blue-700 no-underline dark:bg-blue-950 dark:text-blue-200{{else}}rounded-lg px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "logs"}} aria-current="page"{{end}} href="logs">Logs</a>
-<a class="{{if eq .Active "ca"}}rounded-lg bg-blue-50 px-3 py-2 text-blue-700 no-underline dark:bg-blue-950 dark:text-blue-200{{else}}rounded-lg px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "ca"}} aria-current="page"{{end}} href="ca">CA issuers</a>
-<a class="rounded-lg px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white" href="openapi.yaml">API</a>
+<nav class="order-3 flex w-full items-center gap-1 overflow-x-auto pb-1 text-sm font-medium md:order-none md:w-auto md:pb-0" aria-label="Primary">
+<a class="{{if eq .Active "search"}}rounded-md bg-slate-100 px-3 py-2 text-slate-950 no-underline dark:bg-slate-800 dark:text-white{{else}}rounded-md px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "search"}} aria-current="page"{{end}} href="">Search</a>
+<a class="{{if eq .Active "stats"}}rounded-md bg-slate-100 px-3 py-2 text-slate-950 no-underline dark:bg-slate-800 dark:text-white{{else}}rounded-md px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "stats"}} aria-current="page"{{end}} href="stats">Stats</a>
+<a class="{{if eq .Active "logs"}}rounded-md bg-slate-100 px-3 py-2 text-slate-950 no-underline dark:bg-slate-800 dark:text-white{{else}}rounded-md px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "logs"}} aria-current="page"{{end}} href="logs">Logs</a>
+<a class="{{if eq .Active "ca"}}rounded-md bg-slate-100 px-3 py-2 text-slate-950 no-underline dark:bg-slate-800 dark:text-white{{else}}rounded-md px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white{{end}}"{{if eq .Active "ca"}} aria-current="page"{{end}} href="ca">CA issuers</a>
+<a class="rounded-md px-3 py-2 text-slate-600 no-underline hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white" href="openapi.yaml">API</a>
 </nav>
 <div class="ml-auto flex items-center gap-3">
 {{if .Compact}}<form method="get" action="search" class="hidden items-center gap-2 md:flex" role="search">
 <label class="sr-only" for="nav-q">Certificate search query</label>
-<input id="nav-q" type="text" name="q" value="{{.Query}}" autocomplete="off" spellcheck="false" placeholder="search certificates" class="box-border h-9 w-52 rounded-xl border border-slate-200/80 bg-white px-3 font-mono text-sm text-slate-950 shadow-none outline-none transition placeholder:text-slate-400 focus:border-blue-400/70 focus:ring-2 focus:ring-blue-500/15 dark:border-slate-700/70 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400/70 dark:focus:ring-blue-400/20">
+<input id="nav-q" type="text" name="q" value="{{.Query}}" autocomplete="off" spellcheck="false" placeholder="search certificates" class="box-border h-9 w-52 rounded-md border border-slate-300 bg-white px-3 font-mono text-sm text-slate-950 shadow-none outline-none transition-colors placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-400 dark:focus:ring-blue-400/20">
 </form>{{end}}
-<button type="button" data-theme-toggle onclick="toggleCtTheme()" class="flex items-center justify-center rounded-full border-none bg-white/85 p-2.5 text-sm font-semibold text-slate-700 shadow-sm ring-1 ring-slate-950/5 transition hover:bg-blue-50/80 hover:ring-blue-600/15 focus:outline-none focus:ring-4 focus:ring-blue-500/15 dark:bg-slate-800/75 dark:text-slate-200 dark:shadow-black/20 dark:ring-white/10 dark:hover:bg-slate-700/80 dark:hover:ring-blue-400/25 dark:focus:ring-blue-400/20"aria-label="toggle color theme"><svg data-icon-sun class="hidden h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg data-icon-moon class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span data-theme-label class="sr-only">Auto</span></button>
+<button type="button" data-theme-toggle onclick="toggleCtTheme()" class="flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus:ring-blue-400/30" aria-label="toggle color theme"><svg data-icon-sun class="hidden h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg data-icon-moon class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span data-theme-label class="sr-only">Auto</span></button>
 </div>
 </div>
 </header>
-<main id="content" class="mx-auto max-w-7xl space-y-6 px-4 py-6">
+<main id="content" class="mx-auto max-w-7xl space-y-5 px-4 py-5">
 `))
 
 var searchPanelTpl = template.Must(template.New("searchpanel").Parse(`<section class="ui-card overflow-hidden" aria-labelledby="search-title">
-<div class="border-b border-slate-200 bg-gradient-to-r from-blue-50 via-white to-cyan-50 px-6 py-6 dark:border-slate-800 dark:from-blue-950/50 dark:via-slate-900 dark:to-cyan-950/30">
+<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
 <div class="flex flex-wrap items-start justify-between gap-4">
 <div>
-<div class="text-sm font-extrabold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-300">Certificate transparency search</div>
-<h1 id="search-title" class="mt-2 text-3xl font-black tracking-tight text-slate-950 dark:text-white">Search certificate transparency data</h1>
-<p class="mt-2 max-w-2xl text-base leading-7 text-slate-600 dark:text-slate-300">Domain, issuer, key identifier, validity window, hostname inventory, and live watch queries.</p>
+<h1 id="search-title" class="text-2xl font-semibold tracking-tight text-slate-950 dark:text-white">Certificate transparency search</h1>
+<p class="mt-1 max-w-2xl text-sm leading-6 text-slate-600 dark:text-slate-300">Search by domain, issuer, key identifier, validity window, or hostname inventory.</p>
 </div>
 <button type="button" data-help-open class="ui-btn">Query syntax</button>
 </div>
 </div>
-<form method="get" action="search" class="space-y-4 px-6 py-5" role="search">
-<div class="flex flex-col gap-3 lg:flex-row">
+<form method="get" action="search" class="space-y-3 px-5 py-4" role="search">
+<div class="flex flex-col gap-3 sm:flex-row">
 <label class="relative min-w-0 flex-1">
 <span class="sr-only">search query</span>
 <span aria-hidden="true" class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 font-mono text-slate-400">/</span>
-<input type="text" name="q" value="{{.Query}}" autofocus autocomplete="off" spellcheck="false" placeholder="example.com | %.example.com | issuer: | eku: | aki: | exp&lt;30d ..." class="ui-input pl-10">
+<input type="text" name="q" value="{{.Query}}" autofocus autocomplete="off" spellcheck="false" placeholder="example.com | %.example.com | issuer: | eku: | aki: | exp&lt;30d ..." class="ui-input pl-9">
 </label>
-<button type="submit" class="ui-btn-primary h-12 shrink-0 px-7 text-base">Search</button>
+<button type="submit" class="ui-btn-primary h-10 shrink-0 px-5">Search</button>
 </div>
 <div class="flex flex-wrap items-center gap-2">
 <label class="ui-chip" title="row searches: collapse precert/leaf pairs&#10;names: fold to registrable domains"><input type="checkbox" name="dedup" value="1"{{if .Dedup}} checked{{end}} class="h-4 w-4 rounded border border-slate-300 accent-blue-600 dark:border-slate-600"> dedup</label>
@@ -162,7 +161,7 @@ var searchPanelTpl = template.Must(template.New("searchpanel").Parse(`<section c
 <span class="text-sm font-medium text-slate-500 dark:text-slate-400">press <kbd class="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-sm dark:border-slate-700 dark:bg-slate-800">/</kbd> to focus search</span>
 </div>
 </form>
-<div class="border-t border-slate-200 px-6 py-4 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
+<div class="border-t border-slate-200 px-5 py-3 text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
 combine terms with spaces: <code class="font-mono text-slate-700 dark:text-slate-200">example.com issuer:encrypt eku:serverAuth exp&lt;30d</code>
 <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1">try:
 <a class="ui-link" href="search?q=example.com">example.com</a>
@@ -172,13 +171,13 @@ combine terms with spaces: <code class="font-mono text-slate-700 dark:text-slate
 <a class="ui-link" href="search?q=wildcard%3A">wildcard:</a>
 </div>
 </div>
-<div id="help" class="fixed inset-0 z-50 hidden overflow-y-auto bg-slate-950/50 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="help-title">
-<div class="mx-auto my-[4vh] max-w-5xl rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+<div id="help" class="fixed inset-0 z-50 hidden overflow-y-auto bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="help-title">
+<div class="mx-auto my-[4vh] max-w-5xl rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
 <div class="flex items-start justify-between gap-4">
-<div><h2 id="help-title" class="text-xl font-black tracking-tight">Query syntax</h2><p class="mt-1 text-sm ui-muted">Space-separated terms are ANDed. Values with spaces can be quoted.</p></div>
+<div><h2 id="help-title" class="text-xl font-semibold tracking-tight">Query syntax</h2><p class="mt-1 text-sm ui-muted">Space-separated terms are ANDed. Values with spaces can be quoted.</p></div>
 <button type="button" data-help-close class="ui-btn px-3" aria-label="close query syntax">&times;</button>
 </div>
-<div class="tw mt-5 rounded-2xl border border-slate-200 dark:border-slate-800"><table class="ui-table">
+<div class="tw mt-5 rounded-md border border-slate-200 dark:border-slate-800"><table class="ui-table">
 <tbody>
 <tr class="ui-row"><td class="ui-td px-5 font-mono font-semibold">example.com</td><td class="ui-td">name + all subdomains</td></tr>
 <tr class="ui-row"><td class="ui-td px-5 font-mono font-semibold">%.example.com</td><td class="ui-td">subdomains only (any depth)</td></tr>
@@ -289,9 +288,10 @@ var nameRowTpl = template.Must(template.New("nrow").Funcs(
 // exactly one contextual URL escaping in query-parameter position.
 var footTpl = template.Must(template.New("foot").Parse(`<div class="ui-card mt-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
 <div>
-<span class="font-semibold text-slate-700 dark:text-slate-200">{{.Kind}}: {{.Count}} row(s){{if .HaveNext}}{{if .Names}} (display cap - more exist){{else}}+ (page limit){{end}}{{end}}</span>
+<span class="font-medium text-slate-700 dark:text-slate-200">{{.Kind}}: {{.Count}} row(s){{if .HaveNext}}{{if .Names}} (display cap - more exist){{else}}+ (page limit){{end}}{{end}}</span>
 <span class="ui-muted"> in {{.Elapsed}} &middot; page {{.Page}}</span>
-{{if .Wc}}<div class="mt-1 text-sm font-semibold text-amber-800 dark:text-amber-200">wildcard fallback: no exact matches - rows show coverage by <b>{{.Wc}}</b> (stored-name match, not proof of validity)</div>{{end}}
+{{if eq .Count 0}}<div class="mt-1 text-sm ui-muted">no rows matched this query</div>{{end}}
+{{if .Wc}}<div class="mt-1 text-sm font-medium text-amber-800 dark:text-amber-200">wildcard fallback: no exact matches - rows show coverage by <b>{{.Wc}}</b> (stored-name match, not proof of validity)</div>{{end}}
 </div>
 <div class="flex gap-2">
 {{if .PrevOK}}<a class="ui-btn" href="#" onclick="return goPrev()">&larr; prev</a>{{end}}
@@ -302,11 +302,11 @@ var footTpl = template.Must(template.New("foot").Parse(`<div class="ui-card mt-4
 var certTpl = template.Must(template.New("cert").Funcs(
 	template.FuncMap{"ts": tsFormat, "qhref": qhref, "fphex": fphex}).Parse(`<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
 <a href="" class="ui-btn">&larr; search</a>
-<span class="text-sm font-semibold ui-muted">certificate detail</span>
+<span class="text-sm font-medium ui-muted">certificate detail</span>
 </div>
-{{if .Err}}<section class="ui-card p-6"><h1 class="text-2xl font-black tracking-tight">Certificate lookup</h1><p class="err mt-3">{{.Err}}</p></section>{{else}}{{if .Candidates}}
+{{if .Err}}<section class="ui-card p-6"><h1 class="text-2xl font-semibold tracking-tight">Certificate lookup</h1><p class="err mt-3">{{.Err}}</p></section>{{else}}{{if .Candidates}}
 <section class="ui-card overflow-hidden">
-<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h1 class="text-xl font-black tracking-tight">ambiguous cert_index {{.Index}}</h1>
+<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h1 class="text-xl font-semibold tracking-tight">ambiguous cert_index {{.Index}}</h1>
 <p class="mt-2 max-w-3xl text-sm leading-6 ui-muted">cert_index is the per-log entry number, not a global id - this index is shared by {{len .Candidates}} different certificates from different logs. Pick the intended one; fingerprinted links are unambiguous.</p></div>
 <div class="tw"><table class="ui-table">
 <thead><tr><th class="ui-th px-5">fingerprint</th><th class="ui-th">subject CN</th><th class="ui-th">names</th></tr></thead>
@@ -314,7 +314,7 @@ var certTpl = template.Must(template.New("cert").Funcs(
 </table></div></section>
 {{else}}
 <section class="ui-card overflow-hidden">
-<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><div class="text-sm font-extrabold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-300">certificate</div><h1 class="mt-1 text-2xl font-black tracking-tight font-mono">{{.Index}}</h1></div>
+<div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800"><h1 class="text-xl font-semibold tracking-tight">certificate <span class="font-mono">{{.Index}}</span></h1></div>
 <div class="tw"><table class="ui-table"><tbody>
 <tr class="ui-row"><th scope="row" class="ui-th w-64 px-5">cert_index</th><td class="ui-td px-5 font-mono">{{.Index}}</td></tr>
 <tr class="ui-row"><th scope="row" class="ui-th px-5">seen (inserted)</th><td class="ui-td px-5 font-mono">{{.Seen}}</td></tr>
@@ -349,12 +349,12 @@ if(!m)return;
 fetch('certentry?idx='+m[1]+(m[2]?'&fp='+m[2]:'')).then(function(r){return r.json()}).then(function(d){
 var e=document.getElementById('enrich');
 if(d.error){e.innerHTML='<p class="ui-hint">log enrichment unavailable: '+esc(d.error)+'</p>';return}
-function tbl(rows){var t='<div class="tw mt-3 overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800"><table class="ui-table"><tbody>';rows.forEach(function(r){
+function tbl(rows){var t='<div class="tw mt-3 overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800"><table class="ui-table"><tbody>';rows.forEach(function(r){
 t+='<tr class="ui-row"><th class="ui-th w-64 px-5">'+esc(r.k)+'</th><td class="ui-td px-5 break-all font-mono">'+esc(r.v)+'</td></tr>'});return t+'</tbody></table></div>'}
-var h='<h2 class="text-lg font-black tracking-tight">from log entry'+(d.precert?' (precertificate)':'')+'</h2>';
+var h='<h2 class="text-lg font-semibold tracking-tight">from log entry'+(d.precert?' (precertificate)':'')+'</h2>';
 if(d.leaf)h+=tbl(d.leaf);
 if(d.chain&&d.chain.length){
-h+='<h3 class="mt-5 text-base font-black">chain ('+d.chain_length+' certificate'+(d.chain_length==1?'':'s')+')</h3>';
+h+='<h3 class="mt-5 text-base font-semibold">chain ('+d.chain_length+' certificate'+(d.chain_length==1?'':'s')+')</h3>';
 d.chain.forEach(function(c,i){h+='<p class="ui-hint mt-4">chain certificate '+(i+2)+'</p>'+tbl(c)})}
 e.innerHTML=h;
 }).catch(function(){var e=document.getElementById('enrich');if(e)e.innerHTML=''});
@@ -366,7 +366,7 @@ function esc(s){var d=document.createElement('div');d.textContent=s;return d.inn
 var caTpl = template.Must(template.New("ca").Funcs(
 	template.FuncMap{"qhref": qhref, "issuerCN": issuerCN, "trunc": trunc, "human": compactUint}).Parse(`<section class="ui-card overflow-hidden">
 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-<div><h1 class="text-xl font-black tracking-tight">CA issuers</h1><p class="mt-1 text-sm ui-muted">Issuer DNs seen on leaf certificates, enriched with AKI and AIA where issuer certificates were fetched.</p></div>
+<div><h1 class="text-xl font-semibold tracking-tight">CA issuers</h1><p class="mt-1 text-sm ui-muted">Issuer DNs seen on leaf certificates, enriched with AKI and AIA where issuer certificates were fetched.</p></div>
 </div>
 <div class="tw"><table class="ui-table min-w-[72rem]">
 <thead><tr><th class="ui-th px-5" data-sort="asc">issuer</th><th class="ui-th text-right" data-sort="desc" data-default>leafs</th><th class="ui-th" data-sort="asc">first seen</th><th class="ui-th" data-sort="desc">last seen</th><th class="ui-th">aki</th><th class="ui-th">aia url</th></tr></thead>
