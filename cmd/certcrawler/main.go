@@ -496,6 +496,13 @@ func dedupKey(r *CertificateRow) string {
 // max_query_size (256KiB).
 const dedupChunk = 3000
 
+// insertChunkRows bounds rows per insert batch. Rows carry full cert metadata
+// (KBs each), so uncapped group-sized batches cross the HTTP transport's
+// payload limit (observed as HTTP 413 once type=all doubled parse yield) and
+// can never succeed - the group then retry-loops forever. 1000 rows stayed
+// comfortably below the limit in pre-switch production.
+const insertChunkRows = 1000
+
 // filterSeen drops rows whose dedup key is already in certstream.seen_certs
 // and returns the surviving rows plus their dedup keys. On lookup failure it
 // warns and passes everything through - a rare dupe beats a dropped cert.
@@ -586,6 +593,19 @@ func recordSeen(ctx context.Context, chConn clickhouse.Conn, db string, keys []s
 }
 
 func insertWithRetry(ctx context.Context, chConn clickhouse.Conn, db, table string, rows []CertificateRow, st *stats, group interval) error {
+	for chunkIdx, start := 0, 0; start < len(rows); chunkIdx, start = chunkIdx+1, start+insertChunkRows {
+		end := start + insertChunkRows
+		if end > len(rows) {
+			end = len(rows)
+		}
+		if err := insertChunk(ctx, chConn, db, table, rows[start:end], st, group, chunkIdx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func insertChunk(ctx context.Context, chConn clickhouse.Conn, db, table string, rows []CertificateRow, st *stats, group interval, chunkIdx int) error {
 	select {
 	case insertSem <- struct{}{}:
 		defer func() { <-insertSem }()
@@ -597,7 +617,7 @@ func insertWithRetry(ctx context.Context, chConn clickhouse.Conn, db, table stri
 	// deterministic dedup token: identical retried blocks are deduped server-side
 	dedupCtx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 		"insert_deduplicate":         true,
-		"insert_deduplication_token": fmt.Sprintf("certcrawler-%s-%d-%d-%s", db, group.Start, group.End, *flagEntryType),
+		"insert_deduplication_token": fmt.Sprintf("certcrawler-%s-%d-%d-%s-c%d", db, group.Start, group.End, *flagEntryType, chunkIdx),
 	}))
 	for attempt := 0; attempt <= *flagMaxRetries; attempt++ {
 		batch, err := chConn.PrepareBatch(dedupCtx, fmt.Sprintf(`INSERT INTO %s.%s (
