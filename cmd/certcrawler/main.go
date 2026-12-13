@@ -496,12 +496,29 @@ func dedupKey(r *CertificateRow) string {
 // max_query_size (256KiB).
 const dedupChunk = 3000
 
-// insertChunkRows bounds rows per insert batch. Rows carry full cert metadata
-// (KBs each), so uncapped group-sized batches cross the HTTP transport's
-// payload limit (observed as HTTP 413 once type=all doubled parse yield) and
-// can never succeed - the group then retry-loops forever. 1000 rows stayed
-// comfortably below the limit in pre-switch production.
+// insert batches are bounded two ways: a row cap for query sanity and a
+// byte budget because the HTTP transport in front of ClickHouse rejects
+// payloads around 1MB+ (observed as HTTP 413 once type=all doubled parse
+// yield - nginx's default client_max_body_size signature). Rows carry full
+// cert metadata and vary wildly in size (multi-SAN/chain-heavy entries are
+// KBs each), so row count alone is not a payload bound.
 const insertChunkRows = 1000
+const insertChunkBytes = 2 * 1024 * 1024
+
+// rowBytes estimates a row's contribution to the insert payload: summed
+// string field lengths plus fixed per-row overhead for numerics and
+// encoding. Deliberately approximate - it only steers chunk boundaries.
+func rowBytes(r *CertificateRow) int {
+	return 128 + len(r.CertLink) + len(r.Domain) + len(r.Hostnames) +
+		len(r.TLD) + len(r.RootDomain) + len(r.Fingerprint) +
+		len(r.SerialNumber) + len(r.C) + len(r.CN) + len(r.L) + len(r.O) +
+		len(r.OU) + len(r.ST) + len(r.Aggregated) + len(r.EmailAddress) +
+		len(r.AuthorityInfoAccess) + len(r.AuthorityKeyIdentifier) +
+		len(r.BasicConstraints) + len(r.CertificatePolicies) +
+		len(r.CtlSignedCertificateTimestamp) + len(r.ExtendedKeyUsage) +
+		len(r.KeyUsage) + len(r.SubjectAltName) + len(r.SubjectKeyIdentifier) +
+		len(r.SignatureAlgorithm) + len(r.Issuer)
+}
 
 // filterSeen drops rows whose dedup key is already in certstream.seen_certs
 // and returns the surviving rows plus their dedup keys. On lookup failure it
@@ -593,12 +610,18 @@ func recordSeen(ctx context.Context, chConn clickhouse.Conn, db string, keys []s
 }
 
 func insertWithRetry(ctx context.Context, chConn clickhouse.Conn, db, table string, rows []CertificateRow, st *stats, group interval) error {
-	for chunkIdx, start := 0, 0; start < len(rows); chunkIdx, start = chunkIdx+1, start+insertChunkRows {
-		end := start + insertChunkRows
-		if end > len(rows) {
-			end = len(rows)
+	chunkIdx, start, bytes := 0, 0, 0
+	for i := range rows {
+		if (i > start && bytes+rowBytes(&rows[i]) > insertChunkBytes) || i-start >= insertChunkRows {
+			if err := insertChunk(ctx, chConn, db, table, rows[start:i], st, group, chunkIdx); err != nil {
+				return err
+			}
+			chunkIdx, start, bytes = chunkIdx+1, i, 0
 		}
-		if err := insertChunk(ctx, chConn, db, table, rows[start:end], st, group, chunkIdx); err != nil {
+		bytes += rowBytes(&rows[i])
+	}
+	if start < len(rows) {
+		if err := insertChunk(ctx, chConn, db, table, rows[start:], st, group, chunkIdx); err != nil {
 			return err
 		}
 	}
