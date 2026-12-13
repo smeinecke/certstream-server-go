@@ -1,16 +1,19 @@
-# ctsearch feature adoption - design & operations
+# ctsearch query features - reference
 
-Date: 2026-12-04. Status: implemented, deployment pending post-migration-cutover.
+This document describes ctsearch's extended query and inspection features as
+contracts: input grammar, output semantics, and the design rationale where it
+affects correctness. It is living documentation - update it when behavior
+changes, rather than appending change notes.
 
-Adopts four ctlogs.dev-inspired features into ctsearch:
+Features covered:
 
 1. `hosts:<scope>` - per-hostname inventory of a zone (subdomain finder)
 2. wildcard-parent fallback for empty bare-hostname searches
-3. cursor pagination completion for aggregate endpoints
+3. cursor pagination for aggregate endpoints
 4. `/ct/logs` per-log CT ingestion coverage/lag page
 
-Explicitly out of scope: SPKI pivoting, IP SAN indexing, archive backfill,
-MCP/llms.txt, changes to the `names:` contract.
+Explicit non-goals: SPKI pivoting, IP SAN indexing, changes to the `names:`
+contract.
 
 ## 1. `hosts:<scope>` contract
 
@@ -23,16 +26,16 @@ hosts:*.example.com    same as %. (accepted as an alias)
 ```
 
 - The scope is lowercased and trailing-dot stripped, matching ctsearch's
-  existing normalization for bare names. IDN input must already be punycode;
-  no u-label conversion is attempted (same policy as all other query kinds).
+  normalization for bare names. IDN input must already be punycode; no
+  u-label conversion is attempted (same policy as all other query kinds).
 - Anything else after `hosts:` is rejected with a clear error: empty input,
   mid-label wildcards (`hosts:x*.com`), substring patterns, IPs, compound
   queries (`hosts:x.com issuer:y` - the space splits into terms and hosts:
   cannot compound, same rule as names:).
-- `dedup` and `noexp` flags: **rejected explicitly** for hosts: with an error
-  message, because the precomputed aggregate cannot honor them with exactly
-  defined semantics (the aggregate folds all rows indiscriminately). This is
-  a deliberate rejection, not silent divergence.
+- `dedup` and `noexp` flags are **rejected explicitly** for hosts: with an
+  error message, because the precomputed aggregate cannot honor them with
+  exactly defined semantics (the aggregate folds all rows indiscriminately).
+  This is a deliberate rejection, not silent divergence.
 
 ### Output rows
 
@@ -52,7 +55,7 @@ Semantics notes:
 - `certs` counts distinct `cert_index` values, not certificate identities.
   A precert/leaf pair for the same certificate is two entries. Multi-SAN
   certificates count once per name. Retry-duplicated pipeline rows can never
-  inflate it (see idempotency analysis below).
+  inflate it (see the idempotency analysis in section 2).
 - `first_seen`/`last_seen` are INSERT times (`timestamp` is `DateTime
   DEFAULT now()`, never backfilled), not CT log timestamps. Crawler
   backfills therefore show the crawl date, not historical truth.
@@ -94,16 +97,16 @@ The MV pre-aggregates per insert block (`GROUP BY` over at most one batch):
 states are mergeable, so partial aggregates fold correctly during background
 merges and at query time. Insert-time memory stays bounded by the batch's
 distinct-domain count. The backfill uses the same SELECT shape with external
-aggregation enabled (month-sized chunks need `max_bytes_before_external_group_by`).
+aggregation enabled (month-sized chunks need
+`max_bytes_before_external_group_by`).
 
 ### Why these aggregate functions - the retry-duplication analysis
 
-Production evidence (`migration.md`): `certs` has
-`non_replicated_deduplication_window = 100000`, which dedups identical
-retried insert blocks in `certs` - **but MV fan-out writes are not covered
-by that dedup**. Retried blocks measurably duplicated into
-`certs_idx`/`certs_dom` (+112.8M rows, ~3.6%). The same hazard applies to
-any new MV. Aggregation-by-aggregation:
+`certs` has `non_replicated_deduplication_window = 100000`, which dedups
+identical retried insert blocks in `certs` - **but MV fan-out writes are not
+covered by that dedup**. Retried blocks measurably duplicated into
+`certs_idx`/`certs_dom` in production (+112.8M rows, ~3.6%). The same hazard
+applies to any new MV. Aggregation-by-aggregation:
 
 - `min/max` states (first_seen, last_seen, last_not_after, mi): folding the
   same row twice is a no-op. **Idempotent - exact regardless of retries.**
@@ -130,6 +133,16 @@ GROUP BY domain_rev, domain
 ORDER BY domain_rev
 ```
 
+Schema notes pinned by testing:
+
+- ClickHouse rejects AggregatingMergeTree dimension columns outside the
+  sorting key - `ORDER BY (domain_rev, domain)` is required. Since reverse()
+  is a bijection this ordering equals `domain_rev` alone.
+- `GROUP BY domain_rev, domain` with aliases is valid in MV definitions.
+- Tooling note: `clickhouse-client -q "INSERT ..."` reads trailing data from
+  stdin and hangs forever when stdin is held open (systemd-run/ssh pipes) -
+  always redirect `</dev/null` in scripts.
+
 ### Readiness gating
 
 ctsearch uses dom_stats only when a readiness marker proves the backfill
@@ -152,8 +165,8 @@ as errors, never silently downgraded.
 
 - Ordering: `domain_rev ASC` in both implementations. No mixing of forward
   domain order with reverse-domain order.
-- Cursor: the existing `afterd` URL parameter, carrying the last emitted
-  row's **plain domain** (human-debuggable). Server-side it is translated:
+- Cursor: the `afterd` URL parameter, carrying the last emitted row's
+  **plain domain** (human-debuggable). Server-side it is translated:
   `domain_rev > reverse(afterd)`. Because reverse() is a bijection and the
   ordering is over domain_rev, this is exact. `domain_rev` values are unique
   per row since `domain` is unique - no tie-breaker needed.
@@ -161,8 +174,7 @@ as errors, never silently downgraded.
   displayed. The cursor for the next link is the last **displayed** row.
 - Pagination is not a snapshot: concurrent inserts can shift contents
   between pages. Documented in openapi.yaml.
-- Filter parameters (none currently apply to hosts: since dedup/noexp are
-  rejected) would be preserved in next-page links by construction.
+- Filter parameters are preserved in next-page links by construction.
 
 ## 4. Wildcard-parent fallback
 
@@ -193,11 +205,11 @@ Results are annotated, not silently substituted:
 - NDJSON: `"wildcard_match": "*.example.com"` in the end object
 - Normal pagination applies to the wildcard rows; `noexp` is honored.
 - This is a stored-name fallback, not proof of certificate validity, trust,
-  or hostname verification - stated in the docs.
+  or hostname verification.
 
 ## 5. `/ct/logs` coverage page
 
-New handler (`cmd/ctsearch/logs.go`) showing per-log ingestion state:
+Handler (`cmd/ctsearch/logs.go`) showing per-log ingestion state:
 
 - Positions read from certstream-server's recovery file
   (`-ct-index-file`, default `/var/lib/certstream/ct_index.json`), a flat
@@ -212,19 +224,20 @@ New handler (`cmd/ctsearch/logs.go`) showing per-log ingestion state:
 - Static-CT (tile) logs are rendered position-only when get-sth is absent
   (they have no RFC6962 endpoint).
 
-## 6. Backfill & rollout procedure (post-cutover)
+## 6. dom_stats rollout procedure
 
+Use this procedure when (re)building dom_stats against a running pipeline.
 The cutover window is the exact disjoint boundary: create the tables and MV
-**after** the final rsync but **before** any writer starts. Every row
-inserted afterwards flows through the MV by construction; the migrated
-corpus is the frozen snapshot. No gap, no overlap, zero extra downtime.
+**after** the final data copy but **before** any writer starts. Every row
+inserted afterwards flows through the MV by construction; the copied corpus
+is the frozen snapshot. No gap, no overlap, zero extra downtime.
 
 Sequence:
 
-1. During `start_stack.sh`, before writers: run
-   `cmd/ctsearch/schema/dom_stats.sql` (dom_stats, dom_stats_mv,
-   dom_stats_meta). Start writers - live rows now aggregate.
-2. Backfill the frozen pre-cutover corpus in chunks:
+1. Before writers start: run `cmd/ctsearch/schema/dom_stats.sql`
+   (dom_stats, dom_stats_mv, dom_stats_meta). Start writers - live rows now
+   aggregate.
+2. Backfill the frozen pre-cutover corpus in chunks with
    `cmd/ctsearch/schema/backfill_dom_stats.sh`:
    - chunk key: month partitions of `certs` (`PARTITION BY
      toYYYYMM(timestamp)`) - natural, disjoint, sized chunks
@@ -247,84 +260,26 @@ Sequence:
    no production tables are ever dropped or altered. The feature degrades
    to the live path with the marker absent.
 
-Resource envelope: single-pass scan of ~1.1TB compressed over hours on the
-RAID6; dom_stats target size est. tens of GB (one row-group per distinct
-domain, ~hundreds of millions). Headroom verified on the target before
-starting.
+Resource envelope: single-pass scan of the certs table over hours;
+dom_stats target size est. tens of GB (one row-group per distinct domain,
+~hundreds of millions). Verify headroom on the target before starting.
 
-## 7. Retry test - VALIDATED 2026-12-04 on 26.10.5.57
+## 7. Aux-table timestamp column (watch-mode prerequisite)
 
-A scratch instance in the migration container reproduced the production
-hazard and validated the design (`mv_retry_test` steps, since cleaned up):
+Watch-mode polls historically bypassed certs_idx/certs_dom because those
+tables lacked a timestamp column. The fix sequence (safe against a running
+pipeline):
 
-```
-certs rows after first insert:  4
-certs rows after retry:         4     <- dedup window drops the retried block
-dom_stats rows after first:     3
-dom_stats rows after retry:     6     <- MV fan-out duplication CONFIRMED
-
-domain           uniqCombined64Merge  countMerge(plain)  maxMerge(mi)
-example.com      1                   2                  1003
-api.example.com  1                   2                  1001
-www.example.com  2                   4                  1002
-```
-
-The uniq counts are exact despite duplicated fan-out rows; plain counts
-double. Additional facts pinned by the test:
-
-- CH 26.x rejects AggregatingMergeTree dimension columns outside the sorting
-  key - `ORDER BY (domain_rev, domain)` is required. Since reverse() is a
-  bijection this ordering equals `domain_rev` alone.
-- `GROUP BY domain_rev, domain` with aliases is valid in MV definitions.
-- tooling note: `clickhouse-client -q "INSERT ..."` reads trailing data from
-  stdin and hangs forever when stdin is held open (systemd-run/ssh pipes) -
-  always redirect `</dev/null` in scripts.
-
-## Implementation status (2026-12-04)
-
-Shipped on local master (not yet deployed - deploys with the migration
-cutover):
-
-1. `hosts:` per-hostname inventory - parse layer with LDH-label
-   validation, live GROUP BY fallback + dom_stats aggregate path gated
-   by the persisted readiness marker, domain_rev cursor translation,
-   page+1 fetching, dedup/noexp explicitly rejected. HTML/SSE/NDJSON
-   output columns: name, certs, first/last seen, last expiry, latest
-   cert_index. Live SQL shape verified against production data on old
-   sonar (correct reverse-domain sibling grouping).
-2. Wildcard-parent fallback - bare-hostname empty first page triggers
-   exact one-level wildcard lookup; PSL validation incl. private
-   section; annotated notice rows, footer line, wildcard_match in
-   NDJSON; continuation pagination via the validated wc parameter.
-3. `/ct/logs` coverage page - positions from ct_index.json, live tree
-   sizes via get-sth/checkpoint dual-probe, cached 5min, lag-descending,
-   JSON output option.
-
-The dom_stats table + MV + chunked backfill run post-cutover per this
-document; the readiness marker activates the aggregate path. Backfill
-script: cmd/ctsearch/schema/backfill_dom_stats.sh.
-
-Cursor-pagination completion audit and per-log coverage UI polish are
-the remaining audit items before deployment.
-
-## Cutover schema task: aux-table timestamp column (watch-mode fix)
-
-Watch-mode polls currently bypass certs_idx/certs_dom because those tables
-lack a timestamp column. Add at cutover, alongside dom_stats:
-
-1. `ALTER TABLE certs_idx ADD COLUMN IF NOT EXISTS timestamp DateTime DEFAULT toDateTime(0)` - same for certs_dom (instant metadata op).
+1. `ALTER TABLE certs_idx ADD COLUMN IF NOT EXISTS timestamp DateTime
+   DEFAULT toDateTime(0)` - same for certs_dom (instant metadata op).
 2. Recreate certs_idx_mv/certs_dom_mv with timestamp in the SELECT. Order
    matters: CREATE the replacement MV first, THEN drop the old one - brief
    duplicate writes are harmless for these lookup tables, while a drop-first
    gap would silently miss inserts. Never reverse the order.
-3. Update the watch poll path in ctsearch: inject the timestamp predicate
-   into the phase-1 domwhere/p1where scoping (args appended in the same
-   order) and remove the domwhere/p1where clearing. Phase-1 windowing
-   correctness depends on the predicate being inside the index scan -
-   new certs carry high cert_indexes and would otherwise sit beyond the
-   DISTINCT window forever on large zones.
+3. The watch poll path injects the timestamp predicate into the phase-1
+   domwhere/p1where scoping (args appended in the same order). Phase-1
+   windowing correctness depends on the predicate being inside the index
+   scan - new certs carry high cert_indexes and would otherwise sit beyond
+   the DISTINCT window forever on large zones.
 4. Historical aux rows keep timestamp=epoch - invisible to watch polls,
    which is correct: watch only looks forward.
-
-Until then the guardrail rejects unscoped watch queries; domain-scoped
-watches run bloom-bounded wide scans.
