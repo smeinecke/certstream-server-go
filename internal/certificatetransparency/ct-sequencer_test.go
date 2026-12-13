@@ -89,3 +89,43 @@ func TestSequencerDropsStaleIndexes(t *testing.T) {
 		t.Fatalf("next = %d, want 101", s.next)
 	}
 }
+func TestSequencerSkipsPermanentlyLostGap(t *testing.T) {
+	out := make(chan models.Entry, skipThreshold*4)
+	seq := newSequencer(0, out)
+
+	// index 3 never arrives (dropped upstream); enough entries behind it
+	// pile up to exceed the reorder window - the gap must be skipped loudly
+	// instead of wedging forever.
+	seq.offer(0, models.Entry{}, true)
+	seq.offer(1, models.Entry{}, true)
+	seq.offer(2, models.Entry{}, true)
+	for i := int64(4); i < 4+skipThreshold+1; i++ {
+		seq.offer(i, models.Entry{}, true)
+	}
+	// entries 0,1,2 emitted; after the skip, everything behind the gap emits too
+	want := int64(3 + skipThreshold + 1) // 0,1,2 plus 4..4+skipThreshold inclusive
+	if got := int64(len(out)); got != want {
+		t.Fatalf("emitted %d entries, want %d", got, want)
+	}
+	if seq.next != 4+skipThreshold+1 {
+		t.Fatalf("next = %d, want %d", seq.next, 4+skipThreshold+1)
+	}
+}
+
+func TestSequencerNoSkipWithinWindow(t *testing.T) {
+	out := make(chan models.Entry, skipThreshold*4)
+	seq := newSequencer(0, out)
+
+	// gap at index 0 but fewer than window entries behind it: must hold
+	for i := int64(1); i < skipThreshold; i++ {
+		seq.offer(i, models.Entry{}, true)
+	}
+	if len(out) != 0 {
+		t.Fatalf("emitted %d entries within reorder window, want 0", len(out))
+	}
+	// late arrival of the missing index releases the whole prefix in order
+	seq.offer(0, models.Entry{}, true)
+	if got := int64(len(out)); got != skipThreshold {
+		t.Fatalf("emitted %d entries after gap filled, want %d", got, skipThreshold)
+	}
+}

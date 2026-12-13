@@ -29,13 +29,33 @@ import (
 
 var UserAgent = fmt.Sprintf("Certstream Server v%s (github.com/d-Rickyy-b/certstream-server-go)", config.Version)
 
-
 // parallelFetchWorkers bounds concurrent batch fetches per log worker. The
 // scanner default of 1 makes every 256-entry batch a serial round trip:
 // ~1s latency caps a log at ~250 entries/s no matter how much CPU is idle,
 // which is exactly where high-volume logs outgrow ingestion. Four overlapping
 // fetches hide the latency; the sequencer restores entry order downstream.
 const parallelFetchWorkers = 4
+
+// scanBatchSize is the scanner's per-request batch size. Both constants feed
+// the sequencer's reorder-window bound - keep them in sync with the scanner
+// options below.
+const scanBatchSize = 256
+
+// matchAllLeaves is a scanner.LeafMatcher matching every entry. Using the
+// LeafMatcher variant deliberately changes scanner behavior in two ways:
+//
+//  1. callbacks fire for every structurally decodable leaf WITHOUT the
+//     scanner parsing the certificate first. Entries whose x509 parsing
+//     would fail are no longer silently dropped upstream - they reach the
+//     callbacks, which account for them in the sequencer even when their own
+//     parse fails. Silent upstream drops would wedge the sequencer forever.
+//  2. the scanner's parse-per-entry disappears - certstream parses exactly
+//     once in parseEntry instead of the scanner parsing for matching and
+//     certstream parsing again for entry construction.
+type matchAllLeaves struct{}
+
+func (m matchAllLeaves) Matches(_ *ct.LeafEntry) bool { return true }
+
 // Watcher is a central component within certstream-server-go. It manages the workers for all the monitored ct logs.
 // It keeps track of all the monitored logs and periodically checks for new logs that aren't monitored yet.
 type Watcher struct {
