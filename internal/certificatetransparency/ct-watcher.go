@@ -497,7 +497,7 @@ func (w *worker) runStandardWorker(ctx context.Context) error {
 		BufferSize:  config.AppConfig.General.BufferSizes.CTLog,
 	})
 
-	w.seq = newSequencer(int64(w.ctIndex), w.entryChan)
+	w.seq = newSequencer(int64(w.ctIndex), w.ctURL, w.entryChan)
 	scanErr := certScanner.Scan(ctx, w.foundCertCallback, w.foundPrecertCallback)
 	if scanErr != nil {
 		return fmt.Errorf("error scanning for certificates: %w", scanErr)

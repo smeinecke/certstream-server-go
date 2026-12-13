@@ -2,6 +2,7 @@ package certificatetransparency
 
 import (
 	"log"
+	"time"
 
 	"github.com/d-Rickyy-b/certstream-server-go/internal/models"
 )
@@ -21,9 +22,11 @@ import (
 // (~43us) that one consumer is never the bottleneck - fetch latency is.
 type sequencer struct {
 	next int64
+	url  string
 
-	pending map[int64]seqItem
-	out     chan<- models.Entry
+	pending  map[int64]seqItem
+	out      chan<- models.Entry
+	gapSince int64 // unix seconds when the current gap first stalled; 0 = no stall
 }
 
 type seqItem struct {
@@ -31,19 +34,21 @@ type seqItem struct {
 	parseOK bool
 }
 
-func newSequencer(startIndex int64, out chan<- models.Entry) *sequencer {
-	return &sequencer{next: startIndex, pending: map[int64]seqItem{}, out: out}
+func newSequencer(startIndex int64, url string, out chan<- models.Entry) *sequencer {
+	return &sequencer{next: startIndex, url: url, pending: map[int64]seqItem{}, out: out}
 }
 
 // emit drains the contiguous prefix of pending entries into the output channel.
 func (s *sequencer) emit() {
+	advanced := false
 	for {
 		it, ok := s.pending[s.next]
 		if !ok {
-			return
+			break
 		}
 		delete(s.pending, s.next)
 		s.next++
+		advanced = true
 		if it.parseOK {
 			// blocking send: applies downstream backpressure up through
 			// the scanner pipeline, bounding the reorder window by the
@@ -51,18 +56,25 @@ func (s *sequencer) emit() {
 			s.out <- it.entry
 		}
 	}
+	if advanced || len(s.pending) == 0 {
+		s.gapSince = 0
+	}
 }
 
 // depth reports the reorder buffer occupancy - diagnostic for windows that
 // stall because one missing index blocks the contiguous prefix.
 func (s *sequencer) depth() int { return len(s.pending) }
 
-// skipThreshold bounds the legitimate reorder window. In-flight fetches are
-// limited to parallelFetchWorkers batches of at most scanBatchSize entries
-// each, so any entry missing while more offered entries pile up behind it
-// than that window can never have been in flight - it was dropped upstream
-// and the wait for it would be infinite. Matches the scanner constants.
-const skipThreshold = 2 * parallelFetchWorkers * scanBatchSize
+// skipMinPending and skipMaxGapAge bound the wedge detection. A stuck
+// contiguous prefix is only treated as permanently lost when BOTH hold:
+// enough entries pile up behind the gap to prove the scan is making progress
+// elsewhere, AND the gap has persisted far longer than any fetch backoff
+// cycle (worst case ~30s per attempt, typically resolving within 1-3min on
+// throttled logs). Counting alone is unsound: a batch in retry-backoff is
+// still in flight while parallel workers race ahead - count-based skipping
+// manufactured real holes on exactly the throttled logs.
+const skipMinPending = 2 * parallelFetchWorkers * scanBatchSize
+const skipMaxGapAge = 5 * 60 // seconds
 
 // offer registers one completed entry at its log index and emits every entry
 // that became contiguously ready. Entries with parseOK=false are holes: they
@@ -84,7 +96,15 @@ func (s *sequencer) offer(idx int64, entry models.Entry, parseOK bool) {
 	s.pending[idx] = seqItem{entry: entry, parseOK: parseOK}
 	s.emit()
 
-	if len(s.pending) > skipThreshold {
+	if len(s.pending) > skipMinPending {
+		now := time.Now().Unix()
+		if s.gapSince == 0 {
+			s.gapSince = now
+			return
+		}
+		if now-s.gapSince < skipMaxGapAge {
+			return
+		}
 		var minKey int64 = -1
 		for k := range s.pending {
 			if minKey == -1 || k < minKey {
@@ -92,8 +112,8 @@ func (s *sequencer) offer(idx int64, entry models.Entry, parseOK bool) {
 			}
 		}
 		if minKey > s.next {
-			log.Printf("sequencer: index %d never arrived (%d entries pending, window %d) - skipping %d permanently lost entries\n",
-				s.next, len(s.pending), skipThreshold, minKey-s.next)
+			log.Printf("sequencer[%s]: index %d never arrived (%d entries pending, gap stalled %ds) - skipping %d permanently lost entries\n",
+				s.url, s.next, len(s.pending), now-s.gapSince, minKey-s.next)
 			s.next = minKey
 			s.emit()
 		}

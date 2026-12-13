@@ -2,6 +2,7 @@ package certificatetransparency
 
 import (
 	"testing"
+	"time"
 
 	"github.com/d-Rickyy-b/certstream-server-go/internal/models"
 )
@@ -28,7 +29,7 @@ func collect(out chan models.Entry, n int) []int64 {
 
 func TestSequencerReordersOutOfOrderCompletion(t *testing.T) {
 	out := make(chan models.Entry, 64)
-	s := newSequencer(100, out)
+	s := newSequencer(100, "test", out)
 
 	// completion order scrambled within a window, as parallel fetches produce
 	for _, idx := range []int64{102, 100, 103, 101, 105, 104} {
@@ -48,7 +49,7 @@ func TestSequencerReordersOutOfOrderCompletion(t *testing.T) {
 
 func TestSequencerHoldsOnGap(t *testing.T) {
 	out := make(chan models.Entry, 64)
-	s := newSequencer(100, out)
+	s := newSequencer(100, "test", out)
 
 	s.offer(101, testEntry(101), true) // gap at 100 - nothing may emit
 	if got := collect(out, 1); len(got) != 0 {
@@ -63,7 +64,7 @@ func TestSequencerHoldsOnGap(t *testing.T) {
 
 func TestSequencerParseErrorAdvancesWithoutEmitting(t *testing.T) {
 	out := make(chan models.Entry, 64)
-	s := newSequencer(100, out)
+	s := newSequencer(100, "test", out)
 
 	s.offer(101, testEntry(101), true)
 	s.offer(100, models.Entry{}, false) // parse error hole at 100
@@ -76,7 +77,7 @@ func TestSequencerParseErrorAdvancesWithoutEmitting(t *testing.T) {
 
 func TestSequencerDropsStaleIndexes(t *testing.T) {
 	out := make(chan models.Entry, 64)
-	s := newSequencer(100, out)
+	s := newSequencer(100, "test", out)
 
 	s.offer(100, testEntry(100), true)
 	s.offer(100, testEntry(100), true) // duplicate - must not re-emit or corrupt
@@ -90,34 +91,42 @@ func TestSequencerDropsStaleIndexes(t *testing.T) {
 	}
 }
 func TestSequencerSkipsPermanentlyLostGap(t *testing.T) {
-	out := make(chan models.Entry, skipThreshold*4)
-	seq := newSequencer(0, out)
+	out := make(chan models.Entry, skipMinPending*4)
+	seq := newSequencer(0, "test", out)
 
-	// index 3 never arrives (dropped upstream); enough entries behind it
-	// pile up to exceed the reorder window - the gap must be skipped loudly
-	// instead of wedging forever.
+	// index 3 never arrives; entries pile up behind it. The skip must NOT
+	// fire on count alone - backoff-delayed batches legitimately look like
+	// this for minutes.
 	seq.offer(0, models.Entry{}, true)
 	seq.offer(1, models.Entry{}, true)
 	seq.offer(2, models.Entry{}, true)
-	for i := int64(4); i < 4+skipThreshold+1; i++ {
+	for i := int64(4); i < 4+skipMinPending+1; i++ {
 		seq.offer(i, models.Entry{}, true)
 	}
-	// entries 0,1,2 emitted; after the skip, everything behind the gap emits too
-	want := int64(3 + skipThreshold + 1) // 0,1,2 plus 4..4+skipThreshold inclusive
+	want := int64(3) // only 0,1,2 so far - count alone must not skip
 	if got := int64(len(out)); got != want {
-		t.Fatalf("emitted %d entries, want %d", got, want)
+		t.Fatalf("emitted %d entries before gap aged, want %d (no count-only skip)", got, want)
 	}
-	if seq.next != 4+skipThreshold+1 {
-		t.Fatalf("next = %d, want %d", seq.next, 4+skipThreshold+1)
+
+	// age the gap beyond the backoff envelope, then one more offer triggers
+	seq.gapSince = time.Now().Unix() - skipMaxGapAge - 1
+	seq.offer(4+skipMinPending+1, models.Entry{}, true)
+
+	emitted := int64(3 + skipMinPending + 2) // everything except lost index 3
+	if got := int64(len(out)); got != emitted {
+		t.Fatalf("emitted %d entries after aged skip, want %d", got, emitted)
+	}
+	if seq.next != 4+skipMinPending+2 {
+		t.Fatalf("next = %d, want %d", seq.next, 4+skipMinPending+2)
 	}
 }
 
 func TestSequencerNoSkipWithinWindow(t *testing.T) {
-	out := make(chan models.Entry, skipThreshold*4)
-	seq := newSequencer(0, out)
+	out := make(chan models.Entry, skipMinPending*4)
+	seq := newSequencer(0, "test", out)
 
 	// gap at index 0 but fewer than window entries behind it: must hold
-	for i := int64(1); i < skipThreshold; i++ {
+	for i := int64(1); i < skipMinPending; i++ {
 		seq.offer(i, models.Entry{}, true)
 	}
 	if len(out) != 0 {
@@ -125,7 +134,7 @@ func TestSequencerNoSkipWithinWindow(t *testing.T) {
 	}
 	// late arrival of the missing index releases the whole prefix in order
 	seq.offer(0, models.Entry{}, true)
-	if got := int64(len(out)); got != skipThreshold {
-		t.Fatalf("emitted %d entries after gap filled, want %d", got, skipThreshold)
+	if got := int64(len(out)); got != skipMinPending {
+		t.Fatalf("emitted %d entries after gap filled, want %d", got, skipMinPending)
 	}
 }
