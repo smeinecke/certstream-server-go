@@ -1154,9 +1154,13 @@ func main() {
 			// which scan window a later run uses. Requiring exact start/end
 			// equality made every -end -1 relaunch fatal once the tree grew,
 			// which defeats supervised/auto-healed operation.
-			if st.Log == ctLog && st.EntryType == *flagEntryType {
+			typeUpgraded := *flagEntryType == "all" && (st.EntryType == "precert" || st.EntryType == "x509")
+			if st.Log == ctLog && (st.EntryType == *flagEntryType || typeUpgraded) {
 				for _, iv := range st.Done {
 					done.add(iv)
+				}
+				if typeUpgraded {
+					log.Printf("entry-type upgrade %s -> all: keeping coverage; entries already type-filtered in covered ranges are not re-fetched", st.EntryType)
 				}
 				if st.Start != start || st.End != end {
 					log.Printf("state range [%d-%d] differs from requested [%d-%d] - resuming intervals within requested range", st.Start, st.End, start, end)
