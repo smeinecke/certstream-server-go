@@ -29,6 +29,13 @@ import (
 
 var UserAgent = fmt.Sprintf("Certstream Server v%s (github.com/d-Rickyy-b/certstream-server-go)", config.Version)
 
+
+// parallelFetchWorkers bounds concurrent batch fetches per log worker. The
+// scanner default of 1 makes every 256-entry batch a serial round trip:
+// ~1s latency caps a log at ~250 entries/s no matter how much CPU is idle,
+// which is exactly where high-volume logs outgrow ingestion. Four overlapping
+// fetches hide the latency; the sequencer restores entry order downstream.
+const parallelFetchWorkers = 4
 // Watcher is a central component within certstream-server-go. It manages the workers for all the monitored ct logs.
 // It keeps track of all the monitored logs and periodically checks for new logs that aren't monitored yet.
 type Watcher struct {
@@ -346,6 +353,7 @@ type worker struct {
 	running      bool
 	cancel       context.CancelFunc
 	isTiled      bool
+	seq          *sequencer
 }
 
 // startDownloadingCerts starts downloading certificates from the CT log. This method is blocking.
@@ -459,7 +467,7 @@ func (w *worker) runStandardWorker(ctx context.Context) error {
 	certScanner := scanner.NewScanner(jsonClient, scanner.ScannerOptions{
 		FetcherOptions: scanner.FetcherOptions{
 			BatchSize:     256,
-			ParallelFetch: 1,
+			ParallelFetch: parallelFetchWorkers,
 			StartIndex:    int64(w.ctIndex),
 			Continuous:    true,
 		},
@@ -469,6 +477,7 @@ func (w *worker) runStandardWorker(ctx context.Context) error {
 		BufferSize:  config.AppConfig.General.BufferSizes.CTLog,
 	})
 
+	w.seq = newSequencer(int64(w.ctIndex), w.entryChan)
 	scanErr := certScanner.Scan(ctx, w.foundCertCallback, w.foundPrecertCallback)
 	if scanErr != nil {
 		return fmt.Errorf("error scanning for certificates: %w", scanErr)
@@ -525,11 +534,18 @@ func (w *worker) foundCertCallback(rawEntry *ct.RawLogEntry) {
 	entry, parseErr := w.parseEntry(rawEntry, logType)
 	if parseErr != nil {
 		log.Println("Error parsing certstream entry: ", parseErr)
+		if w.seq != nil {
+			w.seq.offer(rawEntry.Index, models.Entry{}, false)
+		}
 		return
 	}
 
 	entry.Data.UpdateType = "X509LogEntry"
-	w.entryChan <- entry
+	if w.seq != nil {
+		w.seq.offer(rawEntry.Index, entry, true)
+	} else {
+		w.entryChan <- entry
+	}
 
 	atomic.AddInt64(&metrics.ProcessedCerts, 1)
 }
@@ -544,11 +560,18 @@ func (w *worker) foundPrecertCallback(rawEntry *ct.RawLogEntry) {
 	entry, parseErr := w.parseEntry(rawEntry, logType)
 	if parseErr != nil {
 		log.Println("Error parsing certstream entry: ", parseErr)
+		if w.seq != nil {
+			w.seq.offer(rawEntry.Index, models.Entry{}, false)
+		}
 		return
 	}
 
 	entry.Data.UpdateType = "PrecertLogEntry"
-	w.entryChan <- entry
+	if w.seq != nil {
+		w.seq.offer(rawEntry.Index, entry, true)
+	} else {
+		w.entryChan <- entry
+	}
 
 	atomic.AddInt64(&metrics.ProcessedPrecerts, 1)
 }
