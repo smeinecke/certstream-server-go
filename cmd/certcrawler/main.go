@@ -409,7 +409,8 @@ var (
 	flagSrc6        = flag.String("src6", "", "Rotate source IPv6 within this prefix (e.g. 2a01:d0:ffff:342e::/64) - requires AAAA on the log host")
 	flagTmpIP       = flag.Bool("tmpip", false, "Rotate source IPv6 across all Devices in /etc/tmpiprest.conf")
 	flagTmpIPConf   = flag.String("tmpip-conf", "/etc/tmpiprest.conf", "tmpiprest config path (used with -tmpip)")
-	flagSrc6PerReq  = flag.Bool("src6-per-request", false, "New source IP per request instead of per connection (slower: TLS per request)")
+	flagRotKeepalive = flag.Bool("rotate-keepalive", false, "Reuse connections in -proxy/-dial-ips rotation modes (avoids full handshake per request - use when rotation is for egress diversity, not per-request escape)")
+    flagSrc6PerReq  = flag.Bool("src6-per-request", false, "New source IP per request instead of per connection (slower: TLS per request)")
 	flagProxy       = flag.String("proxy", "", "HTTP CONNECT proxy for CT fetches, e.g. http://127.0.0.1:1080 - run tmpipproxy on the tunnel host to rotate source IPv6 there")
 	flagDialIPs     = flag.String("dial-ips", "", "Comma-separated IPs dialed instead of DNS for the log host (CDN edge spreading) - one random IP per request")
 	flagV4          = flag.Bool("v4", false, "Force IPv4 when dialing the log host (keeps bulk fetches off slow IPv6 tunnels)")
@@ -1012,7 +1013,7 @@ func main() {
 	if len(pools) > 0 || *flagProxy != "" || *flagDialIPs != "" || *flagV4 {
 		// Through a CONNECT proxy the upstream source IP is pinned per tunnel;
 		// reusing conns lets rate-limits stick - always dial fresh tunnels.
-		disableKeepAlive := *flagSrc6PerReq || *flagProxy != "" || *flagDialIPs != ""
+		disableKeepAlive := (*flagSrc6PerReq || *flagProxy != "" || *flagDialIPs != "") && !*flagRotKeepalive
 		tr := &http.Transport{
 			DisableKeepAlives:     disableKeepAlive,
 			IdleConnTimeout:       10 * time.Second,
