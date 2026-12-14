@@ -88,6 +88,40 @@ Runs the websocket ingestion front-end as an unprivileged user. The high
 fd limit is required (many concurrent log connections); MEMLOCK is for the
 upstream runtime.
 
+#### egress rotation and the mesh-routing requirement
+
+Live ingestion distributes CT fetches across socks5 egress endpoints
+(`general.egress_proxies` in certstream.yaml). This exists because
+CDN-fronted logs shape sustained pulling per source IP to a few hundred
+entries/s regardless of client-side parallelism - measured on cloudflare
+nimbus2027: one IP collapses to ~300/s sustained with mass HTTP 429s while
+the log grows at ~260/s. Each additional egress IP contributes an
+independent token bucket; the budget scales linearly with endpoint count.
+
+The production endpoints are hev-socks5-server instances on the proxyvpn
+tinc mesh (192.168.73.0/24), reachable from the archive host. **The
+container cannot reach the mesh by default** - two independent breaks, both
+required as fixes on the host:
+
+1. ufw's FORWARD policy is DROP. Container-originated traffic to the mesh
+   dies on the host before routing. Fixed in /etc/ufw/before.rules:
+   `-A ufw-before-forward -s 10.210.0.0/28 -d 192.168.73.0/24 -j ACCEPT`
+2. The container's veth subnet is unroutable on remote mesh hosts (no
+   return path). Fixed in the *nat section of the same file:
+   `-A POSTROUTING -s 10.210.0.0/28 -d 192.168.73.0/24 -j MASQUERADE`
+
+Both live in before.rules so they survive `ufw reload`. Symptoms of losing
+them: thousands of SYN-SENT sockets in the container, dial timeouts in the
+journal, ingestion positions frozen while the process looks busy. Diagnose
+with `ss -tn` inside the container netns and the masquerade packet counter
+(`iptables -t nat -L POSTROUTING -n -v`).
+
+Rotation is per-dial, not per-request: keepalive connections pin their
+egress for their lifetime, spreading load statistically without per-request
+socks handshake overhead. Failed dials rotate to the next endpoint inside
+the same call, so a dead endpoint costs at most its own dial timeout.
+Endpoint membership is static config - changes need a service restart.
+
 ### ctsearch.service
 
 The hardened unit - a reference example for the other services:
