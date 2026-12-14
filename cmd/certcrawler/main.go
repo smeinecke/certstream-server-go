@@ -1017,6 +1017,7 @@ func main() {
 		log.Fatalf("invalid -entry-type %q (want all|precert|x509)", *flagEntryType)
 	}
 
+	multiProxy := *flagProxy != "" && strings.Contains(*flagProxy, ",")
 	hc := &http.Client{
 		Timeout: 60 * time.Second,
 		Transport: &http.Transport{
@@ -1054,7 +1055,7 @@ func main() {
 	if len(pools) > 0 || *flagProxy != "" || *flagDialIPs != "" || *flagV4 {
 		// Through a CONNECT proxy the upstream source IP is pinned per tunnel;
 		// reusing conns lets rate-limits stick - always dial fresh tunnels.
-		disableKeepAlive := (*flagSrc6PerReq || *flagProxy != "" || *flagDialIPs != "") && !*flagRotKeepalive
+		disableKeepAlive := (*flagSrc6PerReq || (*flagProxy != "" && !multiProxy) || *flagDialIPs != "") && !*flagRotKeepalive
 		tr := hc.Transport.(*http.Transport)
 		tr.DisableKeepAlives = disableKeepAlive
 		tr.ResponseHeaderTimeout = 60 * time.Second
@@ -1069,13 +1070,14 @@ func main() {
 			}
 			if len(proxyURLs) == 1 {
 				tr.Proxy = http.ProxyURL(proxyURLs[0])
+				log.Printf("fetching via CONNECT proxy %s", *flagProxy)
 			} else {
-				// multiple endpoints - spread requests across them
-				tr.Proxy = func(*http.Request) (*url.URL, error) {
-					return proxyURLs[rand.Intn(len(proxyURLs))], nil
-				}
+				// multiple endpoints: per-endpoint clients are built below and
+				// pinned to workers round-robin, so keep-alive reuse stays
+				// correct per egress instead of rotation collapsing onto
+				// whichever warm connection the pool happens to hold.
+				log.Printf("fetching via %d CONNECT proxy endpoints (worker-pinned)", len(proxyURLs))
 			}
-			log.Printf("fetching via CONNECT proxy %s (fresh tunnel per request)", *flagProxy)
 		}
 		if *flagDialIPs != "" {
 			var edgeIPs []string
@@ -1127,7 +1129,35 @@ func main() {
 			log.Printf("rotating source IPv6 across %s (%s)", strings.Join(names, ", "), mode)
 		}
 	}
-	jsonClient, err := client.New(ctLog, hc, jsonclient.Options{UserAgent: userAgent})
+	// worker clients: in multi-proxy mode one pooled client per endpoint,
+	// pinned round-robin so each egress keeps its own warm connections.
+	clients := []*http.Client{hc}
+	if multiProxy {
+		clients = nil
+		for _, p := range strings.Split(*flagProxy, ",") {
+			purl, perr := url.Parse(strings.TrimSpace(p))
+			if perr != nil {
+				log.Fatalf("invalid -proxy %q: %v", p, perr)
+			}
+			per := concurrency / max(1, len(strings.Split(*flagProxy, ",")))
+			if per < 1 {
+				per = 1
+			}
+			ctr := &http.Transport{
+				Proxy:                 http.ProxyURL(purl),
+				MaxIdleConns:          per * 4,
+				MaxIdleConnsPerHost:   per * 2,
+				MaxConnsPerHost:       per * 3,
+				IdleConnTimeout:       90 * time.Second,
+				TLSHandshakeTimeout:   20 * time.Second,
+				ResponseHeaderTimeout: 60 * time.Second,
+				DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			}
+			clients = append(clients, &http.Client{Timeout: 60 * time.Second, Transport: ctr})
+		}
+	}
+
+	jsonClient, err := client.New(ctLog, clients[0], jsonclient.Options{UserAgent: userAgent})
 	if err != nil {
 		log.Fatalln("Error creating JSON client:", err)
 	}
@@ -1319,11 +1349,19 @@ func main() {
 		// commit pipeline, never waiting on clickhouse themselves
 		var fetchWG sync.WaitGroup
 		for i := 0; i < concurrency; i++ {
+			workerIdx := i
 			fetchWG.Add(1)
 			go func() {
 				defer fetchWG.Done()
+				whc := clients[workerIdx%len(clients)]
+				wjc := jsonClient
+				if len(clients) > 1 {
+					if jc, jerr := client.New(ctLog, whc, jsonclient.Options{UserAgent: userAgent}); jerr == nil {
+						wjc = jc
+					}
+				}
 				for g := range jobCh {
-					ct := fetchGroup(ctx, g, jsonClient, hc, limiter, chConn, st)
+					ct := fetchGroup(ctx, g, wjc, whc, limiter, chConn, st)
 					if ct.aborted {
 						resCh <- groupResult{aborted: true}
 						continue
