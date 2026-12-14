@@ -462,11 +462,17 @@ func (w *worker) stop() {
 
 // runStandardWorker runs the worker for a single standard CT log. This method is blocking.
 func (w *worker) runStandardWorker(ctx context.Context) error {
-	jsonClient, e := client.New(w.ctURL, newHTTPClient(), jsonclient.Options{UserAgent: UserAgent})
+	httpClient := newHTTPClient()
+	jsonClient, e := client.New(w.ctURL, httpClient, jsonclient.Options{UserAgent: UserAgent})
 	if e != nil {
 		log.Printf("Error creating JSON client: %s\n", e)
 		return ErrCreatingClient
 	}
+	// Wrap the client to defeat CDN caching of get-sth: continuous-mode
+	// ingestion freshness is bounded by how fast the scanner learns tree
+	// growth, and CDN-cached STHs cap that at the cache TTL (observed
+	// max-age=3600 on cloudflare) no matter how much fetch capacity exists.
+	scannerClient := newCacheBustingLogClient(jsonClient, httpClient, w.ctURL)
 
 	// If recovery is enabled, we start at the saved index. Otherwise, we start at the latest STH.
 	recoveryEnabled := config.AppConfig.General.Recovery.Enabled
@@ -487,7 +493,7 @@ func (w *worker) runStandardWorker(ctx context.Context) error {
 		return nil
 	}
 
-	certScanner := scanner.NewScanner(jsonClient, scanner.ScannerOptions{
+	certScanner := scanner.NewScanner(scannerClient, scanner.ScannerOptions{
 		FetcherOptions: scanner.FetcherOptions{
 			BatchSize:     256,
 			ParallelFetch: parallelFetchWorkers,
