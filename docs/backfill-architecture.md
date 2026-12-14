@@ -68,6 +68,40 @@ Because the prefilter absorbs duplicate detection locally, a crawler's
 insert rate in overlap regions is the system working correctly - not a
 crawler malfunction.
 
+#### write amplification in the local copy - the Buffer front
+
+Operational lesson (2026-12): the local `seen_certs` copy is a MergeTree
+whose keys are sha1-derived and therefore uniformly random. Every small
+insert creates a part that overlaps the entire keyspace, so merge selection
+constantly rewrites large swaths of the table. With crawler dual-writes
+(chunked at 1000 rows) plus key-tee imports, the insert streams produced
+~3 new parts/second; the table fragmented to >1500 parts and ClickHouse
+merged continuously at ~49k rows/s - north of 30 CPU cores on the worker
+box, starving the crawlers it exists to accelerate. Symptoms look like a
+crawler/network problem (throughput collapse, latency inflation) while
+`system.processes` can appear nearly empty because the cost is background
+merge work, not queries.
+
+Mitigation deployed: the MergeTree was renamed to `seen_certs_store` and a
+Buffer engine table now fronts it under the original name:
+
+```
+RENAME TABLE certstream.seen_certs TO certstream.seen_certs_store;
+CREATE TABLE certstream.seen_certs AS certstream.seen_certs_store
+ENGINE = Buffer(certstream, seen_certs_store,
+                16, 10, 60, 10000, 100000, 1048576, 16777216);
+```
+
+Reads on a Buffer table union the in-memory layers and the backing store,
+so membership tests stay exact for unflushed keys; writes flush in large
+time/row-bounded batches, cutting part creation ~10x with zero client
+changes. Fragmentation accumulated before the change only converges back
+over hours of background merging - that catch-up CPU is a one-time cost,
+do not mistake it for a steady-state regression. Correctness note: Buffer
+holds unflushed rows in memory only, so a hard crash loses at most one
+flush window of keys - harmless here because the copy is only an
+optimization (staleness under-filters, never mis-filters).
+
 ### 2. Key freshness replication ("key-tee")
 
 The ingestion pipeline on the archive host appends every new dedup key it
