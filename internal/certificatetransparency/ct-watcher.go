@@ -500,7 +500,7 @@ func (w *worker) runStandardWorker(ctx context.Context) error {
 			StartIndex:    int64(w.ctIndex),
 			Continuous:    true,
 		},
-		Matcher:     scanner.MatchAll{},
+		Matcher:     matchAllLeaves{},
 		PrecertOnly: false,
 		NumWorkers:  1,
 		BufferSize:  config.AppConfig.General.BufferSizes.CTLog,
