@@ -391,6 +391,18 @@ type groupResult struct {
 	aborted  bool
 }
 
+// commitTask is a fully fetched+parsed group awaiting dedup/insert.
+// Fetch workers hand these to commit workers and immediately continue
+// fetching - the network-bound and clickhouse-bound phases never block
+// each other.
+type commitTask struct {
+	g       interval
+	rows    []CertificateRow
+	lines   []string
+	failed  []interval
+	aborted bool
+}
+
 var (
 	flagLog         = flag.String("log", "", "URL of the CT log - e.g. ct.googleapis.com/logs/eu1/xenon2025h2")
 	flagStart       = flag.Int64("start", 0, "Start index of the CT log range (inclusive)")
@@ -399,6 +411,7 @@ var (
 	flagGroupSize   = flag.Int64("group-size", 4096, "Entries per ClickHouse insert / resume unit")
 	flagAsDER       = flag.Bool("asder", false, "Include DER encoding of the certificate")
 	flagConcurrency = flag.Int("concurrency", 4, "Concurrent fetch+insert workers")
+	flagCommitWorkers = flag.Int("commit-concurrency", 8, "Concurrent dedup+insert workers (commit phase of the pipeline)")
 	flagEntryType   = flag.String("entry-type", "all", "Which leaf entries to keep: all|precert|x509")
 	flagTiled       = flag.Bool("tiled", false, "Log is a static-CT (tiled) log - fetch binary tiles instead of get-entries")
 	flagQPS         = flag.Float64("qps", 0, "Max get-entries requests per second (0 = unlimited)")
@@ -773,8 +786,8 @@ func fetchTileWithRetry(ctx context.Context, hc *http.Client, baseURL string, li
 	return nil, lastErr
 }
 
-func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient, hc *http.Client, limiter *rateLimiter, chConn clickhouse.Conn, st *stats) groupResult {
-	res := groupResult{}
+func fetchGroup(ctx context.Context, g interval, jsonClient *client.LogClient, hc *http.Client, limiter *rateLimiter, chConn clickhouse.Conn, st *stats) commitTask {
+	res := commitTask{g: g}
 	var rows []CertificateRow
 	var lines []string
 
@@ -917,6 +930,19 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 		}
 	}
 
+	res.rows = rows
+	res.lines = lines
+	return res
+}
+
+// commitGroup runs the clickhouse phase (dedup + insert + recordSeen) for a
+// fully fetched group. Fetch workers never wait on this - it runs on a small
+// pool of commit workers behind a bounded channel, so network-bound fetching
+// and clickhouse-bound committing overlap instead of serializing per worker.
+func commitGroup(ctx context.Context, ct commitTask, chConn, pfConn clickhouse.Conn, st *stats) groupResult {
+	res := groupResult{failed: ct.failed}
+	g := ct.g
+	rows := ct.rows
 	// single insert per group - atomic, so the group is all-or-nothing
 	if len(rows) > 0 && chConn != nil {
 		var freshKeys []string
@@ -928,7 +954,7 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 			rows, freshKeys = filterSeen(ctx, chConn, *flagCHDB, rows)
 		}
 		if len(rows) == 0 {
-			res.lines = lines
+			res.lines = ct.lines
 			res.done = []interval{g}
 			return res
 		}
@@ -951,7 +977,7 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 			recordSeen(ctx, pfConn, *flagPFDB, freshKeys)
 		}
 	}
-	res.lines = lines
+	res.lines = ct.lines
 	// done = group minus failed sub-ranges
 	var fs intervalSet
 	for _, f := range res.failed {
@@ -962,6 +988,7 @@ func processGroup(ctx context.Context, g interval, jsonClient *client.LogClient,
 	}
 	return res
 }
+
 
 func main() {
 	flag.Parse()
@@ -980,13 +1007,27 @@ func main() {
 	if concurrency < 1 {
 		concurrency = 1
 	}
+	commitWorkers := *flagCommitWorkers
+	if commitWorkers < 1 {
+		commitWorkers = 1
+	}
 	switch *flagEntryType {
 	case "all", "precert", "x509":
 	default:
 		log.Fatalf("invalid -entry-type %q (want all|precert|x509)", *flagEntryType)
 	}
 
-	hc := &http.Client{Timeout: 60 * time.Second}
+	hc := &http.Client{
+		Timeout: 60 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        concurrency * 4,
+			MaxIdleConnsPerHost: concurrency * 2,
+			MaxConnsPerHost:     concurrency * 2,
+			IdleConnTimeout:     90 * time.Second,
+			TLSHandshakeTimeout: 20 * time.Second,
+			DialContext:         (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		},
+	}
 	if *flagTmpIP && *flagSrc6 != "" {
 		log.Fatalln("use either -tmpip or -src6, not both")
 	}
@@ -1014,13 +1055,9 @@ func main() {
 		// Through a CONNECT proxy the upstream source IP is pinned per tunnel;
 		// reusing conns lets rate-limits stick - always dial fresh tunnels.
 		disableKeepAlive := (*flagSrc6PerReq || *flagProxy != "" || *flagDialIPs != "") && !*flagRotKeepalive
-		tr := &http.Transport{
-			DisableKeepAlives:     disableKeepAlive,
-			IdleConnTimeout:       10 * time.Second,
-			TLSHandshakeTimeout:   20 * time.Second,
-			ResponseHeaderTimeout: 60 * time.Second,
-			MaxConnsPerHost:       concurrency * 2,
-		}
+		tr := hc.Transport.(*http.Transport)
+		tr.DisableKeepAlives = disableKeepAlive
+		tr.ResponseHeaderTimeout = 60 * time.Second
 		if *flagProxy != "" {
 			var proxyURLs []*url.URL
 			for _, p := range strings.Split(*flagProxy, ",") {
@@ -1089,7 +1126,6 @@ func main() {
 			}
 			log.Printf("rotating source IPv6 across %s (%s)", strings.Join(names, ", "), mode)
 		}
-		hc.Transport = tr
 	}
 	jsonClient, err := client.New(ctLog, hc, jsonclient.Options{UserAgent: userAgent})
 	if err != nil {
@@ -1276,15 +1312,27 @@ func main() {
 		}
 
 		jobCh := make(chan interval)
+		commitCh := make(chan commitTask, commitWorkers*2)
 		resCh := make(chan groupResult, concurrency*2)
 
-		var wg sync.WaitGroup
+		// fetch workers: network-bound - fetch+parse groups and hand them to the
+		// commit pipeline, never waiting on clickhouse themselves
+		var fetchWG sync.WaitGroup
 		for i := 0; i < concurrency; i++ {
-			wg.Add(1)
+			fetchWG.Add(1)
 			go func() {
-				defer wg.Done()
+				defer fetchWG.Done()
 				for g := range jobCh {
-					resCh <- processGroup(ctx, g, jsonClient, hc, limiter, chConn, st)
+					ct := fetchGroup(ctx, g, jsonClient, hc, limiter, chConn, st)
+					if ct.aborted {
+						resCh <- groupResult{aborted: true}
+						continue
+					}
+					select {
+					case commitCh <- ct:
+					case <-ctx.Done():
+						resCh <- groupResult{aborted: true}
+					}
 				}
 			}()
 		}
@@ -1299,7 +1347,25 @@ func main() {
 			}
 		}()
 		go func() {
-			wg.Wait()
+			fetchWG.Wait()
+			close(commitCh)
+		}()
+
+		// commit workers: clickhouse-bound - dedup+insert+recordSeen. commitCh
+		// capacity bounds uncommitted groups in memory; when commits lag, fetch
+		// workers block on push - natural backpressure.
+		var commitWG sync.WaitGroup
+		for i := 0; i < commitWorkers; i++ {
+			commitWG.Add(1)
+			go func() {
+				defer commitWG.Done()
+				for ct := range commitCh {
+					resCh <- commitGroup(ctx, ct, chConn, pfConn, st)
+				}
+			}()
+		}
+		go func() {
+			commitWG.Wait()
 			close(resCh)
 		}()
 
