@@ -30,11 +30,14 @@ import (
 var UserAgent = fmt.Sprintf("Certstream Server v%s (github.com/d-Rickyy-b/certstream-server-go)", config.Version)
 
 // parallelFetchWorkers bounds concurrent batch fetches per log worker. The
-// scanner default of 1 makes every 256-entry batch a serial round trip:
-// ~1s latency caps a log at ~250 entries/s no matter how much CPU is idle,
-// which is exactly where high-volume logs outgrow ingestion. Four overlapping
+// scanner default of 1 makes every batch a serial round trip: fetch latency
+// caps a log at a few hundred entries/s no matter how much CPU is idle,
+// which is exactly where high-volume logs outgrow ingestion. Overlapping
 // fetches hide the latency; the sequencer restores entry order downstream.
-const parallelFetchWorkers = 4
+// Eight workers also absorb the short-read churn of RFC6962 - operators
+// return variable-length prefixes (observed 64-256 entries per response),
+// so remainder refetches constantly occupy worker slots.
+const parallelFetchWorkers = 8
 
 // scanBatchSize is the scanner's per-request batch size. Both constants feed
 // the sequencer's reorder-window bound - keep them in sync with the scanner
