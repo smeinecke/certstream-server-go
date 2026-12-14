@@ -26,6 +26,11 @@ type General struct {
 	// chain parsing and DER/base64 materialization. Broadcast output
 	// keeps every leaf field but carries an empty chain and no as_der.
 	SlimBroadcast bool `mapstructure:"slim_broadcast"`
+	// EgressProxies lists socks5 endpoints (host:port) through which CT
+	// fetches are distributed round-robin. CDN-fronted logs shape
+	// sustained pulling per source IP; independent egresses multiply
+	// the fetch budget. Empty means direct dialing.
+	EgressProxies []string `mapstructure:"egress_proxies"`
 	Recovery      struct {
 		Enabled     bool   `mapstructure:"enabled"`
 		CTIndexFile string `mapstructure:"ct_index_file"`

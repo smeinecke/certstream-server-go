@@ -115,6 +115,8 @@ func (w *Watcher) Start() {
 
 	log.Println("Started CT watcher")
 
+	initEgressProxies(config.AppConfig.General.EgressProxies)
+
 	go certHandler(w.certChan)
 	go w.watchNewLogs()
 
@@ -643,6 +645,9 @@ func certHandler(entryChan chan models.Entry) {
 var sharedTransport = &http.Transport{
 	DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 		// tcp4 keeps bulk CT fetches off slow IPv6 tunnels
+		if r := egress.Load(); r != nil {
+			return r.dialContext(ctx, "tcp4", addr)
+		}
 		return (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp4", addr)
 	},
 	TLSHandshakeTimeout:   30 * time.Second,
