@@ -8,6 +8,7 @@ var (
 	ErrCheckpointInvalidFormat = errors.New("invalid checkpoint format: expected at least 3 lines")
 	ErrInvalidDataTile         = errors.New("invalid data tile precert_entry")
 	ErrRequestFailed           = errors.New("request failed")
+	ErrTileNotYetAvailable     = errors.New("tile not yet available")
 	ErrUnknownEntryType        = errors.New("unknown entry type")
 	ErrInvalidFingerprint      = errors.New("invalid fingerprint")
 	ErrEntryNil                = errors.New("entry is nil")

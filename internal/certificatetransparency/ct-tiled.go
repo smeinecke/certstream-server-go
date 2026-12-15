@@ -3,6 +3,7 @@ package certificatetransparency
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -221,6 +222,14 @@ func ConvertTileLeafToRawLogEntry(leaf TileLeaf, index uint64) *ct.RawLogEntry {
 // fetching a partial tile that has not yet grown into a full tile.
 const DefaultMaxPartialWait = 1 * time.Minute
 
+// DefaultMaxTileNotYetWait bounds how long the monitor waits for a single
+// wedging tile to be published before skipping it. Static-CT operators often
+// publish checkpoints ahead of their data tiles; such 404s are transient and
+// must not escalate into worker restarts. A tile still missing after this fuse
+// is treated as permanently missing: skipping bounds the coverage loss to one
+// tile instead of stalling the whole log behind it.
+const DefaultMaxTileNotYetWait = 1 * time.Hour
+
 type StaticCTClient struct {
 	url        string
 	httpClient *http.Client
@@ -235,6 +244,7 @@ type StaticCTClient struct {
 	partialTileIndex     uint64
 	partialTileFirstSeen time.Time
 	maxPartialWait       time.Duration
+	maxTileNotYetWait    time.Duration
 }
 
 func NewStaticCTClient(url string, httpClient *http.Client, userAgent string, startIndex uint64) *StaticCTClient {
@@ -247,9 +257,10 @@ func NewStaticCTClient(url string, httpClient *http.Client, userAgent string, st
 			Factor: 1.3,
 			Jitter: true,
 		},
-		userAgent:      userAgent,
-		ctIndex:        startIndex,
-		maxPartialWait: DefaultMaxPartialWait,
+		userAgent:         userAgent,
+		ctIndex:           startIndex,
+		maxPartialWait:    DefaultMaxPartialWait,
+		maxTileNotYetWait: DefaultMaxTileNotYetWait,
 	}
 }
 
@@ -263,17 +274,54 @@ const maxConsecutiveFailures = 5
 func (s *StaticCTClient) Monitor(ctx context.Context, foundCert, foundPrecert func(*ct.RawLogEntry)) error {
 	var consecutiveFailures int
 
+	var wedging bool
+	var wedgedTile uint64
+	var wedgeSince time.Time
+	var wedgeLastLog time.Time
+
 	for {
 		hadNewEntries, err := s.fetchAndProcessTiles(ctx, foundCert, foundPrecert)
 		if err != nil {
-			consecutiveFailures++
-			log.Printf("Error processing tiled log updates for '%s' (%d/%d): %s\n", s.url, consecutiveFailures, maxConsecutiveFailures, err)
+			if errors.Is(err, ErrTileNotYetAvailable) {
+				// A 404 on a tile the checkpoint already covers means the
+				// operator published the tree size ahead of the data tiles.
+				// That is a transient operational state at the tree edge, not
+				// a client failure - it must never escalate into worker
+				// restarts, so the consecutive-failure counter is left
+				// untouched and the backoff loop simply waits.
+				tile := s.ctIndex / TileSize
+				now := time.Now()
 
-			if consecutiveFailures >= maxConsecutiveFailures {
-				return err
+				if !wedging || tile != wedgedTile {
+					wedging = true
+					wedgedTile = tile
+					wedgeSince = now
+					wedgeLastLog = time.Time{}
+				}
+
+				switch {
+				case now.Sub(wedgeSince) >= s.maxTileNotYetWait:
+					log.Printf("Tile %d of '%s' still unavailable after %s; skipping entries %d..%d (coverage hole)\n",
+						tile, s.url, s.maxTileNotYetWait, tile*TileSize, tile*TileSize+TileSize-1)
+					s.ctIndex = (tile + 1) * TileSize
+					wedging = false
+					wedgeSince = time.Time{}
+				case wedgeLastLog.IsZero() || now.Sub(wedgeLastLog) >= 15*time.Minute:
+					log.Printf("Tile %d of '%s' not yet published (checkpoint ahead of tiles); waiting\n", tile, s.url)
+					wedgeLastLog = now
+				}
+			} else {
+				consecutiveFailures++
+				log.Printf("Error processing tiled log updates for '%s' (%d/%d): %s\n", s.url, consecutiveFailures, maxConsecutiveFailures, err)
+
+				if consecutiveFailures >= maxConsecutiveFailures {
+					return err
+				}
 			}
 		} else {
 			consecutiveFailures = 0
+			wedging = false
+			wedgeSince = time.Time{}
 		}
 
 		// Reset backoff if we found new entries
@@ -426,6 +474,10 @@ func (s *StaticCTClient) fetchTile(ctx context.Context, tileIndex, partialWidth 
 		return nil, fmt.Errorf("fetching tile %d: %w", tileIndex, reqErr)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: unexpected status code %d", ErrTileNotYetAvailable, resp.StatusCode)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: unexpected status code %d", ErrRequestFailed, resp.StatusCode)

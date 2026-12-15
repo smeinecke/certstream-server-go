@@ -90,6 +90,9 @@ type fakeTiledLog struct {
 	failTiles int
 	// failCheckpoints makes the next n checkpoint requests return 404.
 	failCheckpoints int
+	// missingTiles makes specific tile indexes always return 404 - simulating
+	// a permanently missing tile in the middle of the tree.
+	missingTiles map[uint64]bool
 }
 
 func newFakeTiledLog(t *testing.T, size uint64) (*fakeTiledLog, *httptest.Server) {
@@ -175,6 +178,11 @@ func (l *fakeTiledLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+	}
+
+	if l.missingTiles[tileIndex] {
+		http.NotFound(w, r)
+		return
 	}
 
 	first := tileIndex * TileSize
@@ -422,5 +430,88 @@ func TestStaticCTClient_MonitorEscalatesPersistentFailures(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Monitor did not escalate persistent failures")
+	}
+}
+
+// TestStaticCTClient_MonitorNeverEscalatesTileNotYetAvailable verifies that
+// persistent tile 404s - an operator publishing checkpoints ahead of the data
+// tiles - are absorbed by the backoff loop no matter how often they repeat,
+// instead of escalating into a worker restart after maxConsecutiveFailures.
+func TestStaticCTClient_MonitorNeverEscalatesTileNotYetAvailable(t *testing.T) {
+	log, srv := newFakeTiledLog(t, 256)
+	// Far more consecutive tile 404s than maxConsecutiveFailures; under the
+	// old failure accounting the monitor would have escalated and returned.
+	log.failTiles = 30
+
+	c := NewStaticCTClient(srv.URL, srv.Client(), "test", 0)
+	c.backoff.Min = time.Millisecond
+	c.backoff.Max = 5 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var indexes []uint64
+	collect := func(e *ct.RawLogEntry) {
+		mu.Lock()
+		indexes = append(indexes, uint64(e.Index))
+		mu.Unlock()
+	}
+
+	err := c.Monitor(ctx, collect, collect)
+	if err == nil {
+		t.Fatal("Monitor returned nil error instead of context error")
+	}
+	if !strings.Contains(err.Error(), "context") {
+		t.Fatalf("Monitor escalated tile 404s into worker death: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(indexes) != 256 {
+		t.Fatalf("got %d entries, want 256 - tile 404 wait prevented eventual processing", len(indexes))
+	}
+}
+
+// TestStaticCTClient_MonitorSkipsPermanentlyMissingTile verifies that a tile
+// still missing after maxTileNotYetWait is skipped so the rest of the log is
+// not stalled behind it, bounding the coverage loss to the missing tile.
+func TestStaticCTClient_MonitorSkipsPermanentlyMissingTile(t *testing.T) {
+	log, srv := newFakeTiledLog(t, 512)
+	log.missingTiles = map[uint64]bool{0: true}
+
+	c := NewStaticCTClient(srv.URL, srv.Client(), "test", 0)
+	c.backoff.Min = time.Millisecond
+	c.backoff.Max = 5 * time.Millisecond
+	c.maxTileNotYetWait = 50 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var indexes []uint64
+	collect := func(e *ct.RawLogEntry) {
+		mu.Lock()
+		indexes = append(indexes, uint64(e.Index))
+		mu.Unlock()
+	}
+
+	err := c.Monitor(ctx, collect, collect)
+	if err == nil {
+		t.Fatal("Monitor returned nil error instead of context error")
+	}
+	if !strings.Contains(err.Error(), "context") {
+		t.Fatalf("Monitor escalated instead of skipping the missing tile: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(indexes) != 256 {
+		t.Fatalf("got %d entries, want 256 (only tile 1 after skipping tile 0)", len(indexes))
+	}
+	for i, idx := range indexes {
+		if idx != 256+uint64(i) {
+			t.Fatalf("entry %d has index %d, want %d - tile 0 was not skipped", i, idx, 256+i)
+		}
 	}
 }
