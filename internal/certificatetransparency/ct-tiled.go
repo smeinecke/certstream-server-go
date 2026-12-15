@@ -89,6 +89,10 @@ func FetchCheckpoint(ctx context.Context, client *http.Client, baseURL string) (
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("%w: unexpected status code %d", ErrRateLimited, resp.StatusCode)
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: unexpected status code %d", ErrRequestFailed, resp.StatusCode)
 	}
@@ -278,6 +282,7 @@ func (s *StaticCTClient) Monitor(ctx context.Context, foundCert, foundPrecert fu
 	var wedgedTile uint64
 	var wedgeSince time.Time
 	var wedgeLastLog time.Time
+	var rateLimitLastLog time.Time
 
 	for {
 		hadNewEntries, err := s.fetchAndProcessTiles(ctx, foundCert, foundPrecert)
@@ -309,6 +314,15 @@ func (s *StaticCTClient) Monitor(ctx context.Context, foundCert, foundPrecert fu
 				case wedgeLastLog.IsZero() || now.Sub(wedgeLastLog) >= 15*time.Minute:
 					log.Printf("Tile %d of '%s' not yet published (checkpoint ahead of tiles); waiting\n", tile, s.url)
 					wedgeLastLog = now
+				}
+			} else if errors.Is(err, ErrRateLimited) {
+				// A 429 is the operator explicitly asking for backoff. Dying
+				// and restarting re-hammers the endpoint immediately - the
+				// exact opposite of the requested behavior - so rate limits
+				// are absorbed by the backoff loop like tile 404s.
+				if time.Since(rateLimitLastLog) >= 15*time.Minute {
+					log.Printf("Log '%s' rate limiting checkpoint/tile fetches; backing off\n", s.url)
+					rateLimitLastLog = time.Now()
 				}
 			} else {
 				consecutiveFailures++
@@ -479,6 +493,10 @@ func (s *StaticCTClient) fetchTile(ctx context.Context, tileIndex, partialWidth 
 		return nil, fmt.Errorf("%w: unexpected status code %d", ErrTileNotYetAvailable, resp.StatusCode)
 	}
 
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("%w: unexpected status code %d", ErrRateLimited, resp.StatusCode)
+	}
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: unexpected status code %d", ErrRequestFailed, resp.StatusCode)
 	}
@@ -507,6 +525,10 @@ func (s *StaticCTClient) FetchCheckpoint(ctx context.Context) (*TiledCheckpoint,
 		return nil, fmt.Errorf("failed to execute checkpoint request: %w", reqErr)
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("%w: unexpected status code %d", ErrRateLimited, resp.StatusCode)
+	}
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: unexpected status code %d", ErrRequestFailed, resp.StatusCode)
