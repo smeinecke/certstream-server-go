@@ -33,7 +33,7 @@ dist/
 config.yaml
 config.yml
 ct_index.json
-certcrawler
+/certcrawler
 certcrawler-static
 tmpipproxy
 

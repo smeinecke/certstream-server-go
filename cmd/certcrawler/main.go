@@ -404,44 +404,45 @@ type commitTask struct {
 }
 
 var (
-	flagLog         = flag.String("log", "", "URL of the CT log - e.g. ct.googleapis.com/logs/eu1/xenon2025h2")
-	flagStart       = flag.Int64("start", 0, "Start index of the CT log range (inclusive)")
-	flagEnd         = flag.Int64("end", 0, "End index (inclusive), or -1 to resolve to current tree head")
-	flagFetchBatch  = flag.Int64("batch-size", 256, "Entries per get-entries request (log may cap this)")
-	flagGroupSize   = flag.Int64("group-size", 4096, "Entries per ClickHouse insert / resume unit")
-	flagAsDER       = flag.Bool("asder", false, "Include DER encoding of the certificate")
-	flagConcurrency = flag.Int("concurrency", 4, "Concurrent fetch+insert workers")
+	flagLog           = flag.String("log", "", "URL of the CT log - e.g. ct.googleapis.com/logs/eu1/xenon2025h2")
+	flagStart         = flag.Int64("start", 0, "Start index of the CT log range (inclusive)")
+	flagEnd           = flag.Int64("end", 0, "End index (inclusive), or -1 to resolve to current tree head")
+	flagFetchBatch    = flag.Int64("batch-size", 256, "Entries per get-entries request (log may cap this)")
+	flagGroupSize     = flag.Int64("group-size", 4096, "Entries per ClickHouse insert / resume unit")
+	flagAsDER         = flag.Bool("asder", false, "Include DER encoding of the certificate")
+	flagConcurrency   = flag.Int("concurrency", 4, "Concurrent fetch+insert workers")
 	flagCommitWorkers = flag.Int("commit-concurrency", 8, "Concurrent dedup+insert workers (commit phase of the pipeline)")
-	flagEntryType   = flag.String("entry-type", "all", "Which leaf entries to keep: all|precert|x509")
-	flagTiled       = flag.Bool("tiled", false, "Log is a static-CT (tiled) log - fetch binary tiles instead of get-entries")
-	flagQPS         = flag.Float64("qps", 0, "Max get-entries requests per second (0 = unlimited)")
-	flagMaxRetries  = flag.Int("max-retries", 8, "Retries per fetch/insert before giving up")
-	flagMaxPasses   = flag.Int("max-passes", 3, "Extra passes over failed ranges")
-	flagStateFile   = flag.String("state-file", "", "Resume state file (enables resume/checkpointing)")
-	flagFresh       = flag.Bool("fresh", false, "Ignore an existing state file")
-	flagSrc6        = flag.String("src6", "", "Rotate source IPv6 within this prefix (e.g. 2a01:d0:ffff:342e::/64) - requires AAAA on the log host")
-	flagTmpIP       = flag.Bool("tmpip", false, "Rotate source IPv6 across all Devices in /etc/tmpiprest.conf")
-	flagTmpIPConf   = flag.String("tmpip-conf", "/etc/tmpiprest.conf", "tmpiprest config path (used with -tmpip)")
-	flagRotKeepalive = flag.Bool("rotate-keepalive", false, "Reuse connections in -proxy/-dial-ips rotation modes (avoids full handshake per request - use when rotation is for egress diversity, not per-request escape)")
-    flagSrc6PerReq  = flag.Bool("src6-per-request", false, "New source IP per request instead of per connection (slower: TLS per request)")
-	flagProxy       = flag.String("proxy", "", "HTTP CONNECT proxy for CT fetches, e.g. http://127.0.0.1:1080 - run tmpipproxy on the tunnel host to rotate source IPv6 there")
-	flagDialIPs     = flag.String("dial-ips", "", "Comma-separated IPs dialed instead of DNS for the log host (CDN edge spreading) - one random IP per request")
-	flagV4          = flag.Bool("v4", false, "Force IPv4 when dialing the log host (keeps bulk fetches off slow IPv6 tunnels)")
-	flagVerify      = flag.Bool("verify", false, "Differential-test fastRow against the full parser per entry; log mismatches")
-	flagProgress    = flag.Duration("progress-every", 30*time.Second, "Progress log interval")
-	flagCHDSN       = flag.String("clickhouse-dsn", "", "ClickHouse host:port, e.g. '127.0.0.1:9000'")
-	flagCHDB        = flag.String("clickhouse-database", "certstream", "ClickHouse database")
-	flagCHTable     = flag.String("clickhouse-table", "certs", "ClickHouse table name")
-	flagCHUser      = flag.String("clickhouse-user", "default", "ClickHouse user")
-	flagCHPass      = flag.String("clickhouse-password", "", "ClickHouse password")
-	flagCHPassFile  = flag.String("clickhouse-password-file", "", "File containing the ClickHouse password (overrides -clickhouse-password)")
-	flagCHHTTP      = flag.Bool("clickhouse-http", false, "Use HTTP protocol instead of native (8123 endpoints)")
-	flagPFDSN       = flag.String("prefilter-dsn", "", "Optional ClickHouse host:port of a LOCAL seen_certs copy as dedup prefilter")
-	flagPFDB        = flag.String("prefilter-database", "certstream", "Prefilter database")
-	flagPFUser      = flag.String("prefilter-user", "default", "Prefilter user")
-	flagPFPass      = flag.String("prefilter-password", "", "Prefilter password")
-	flagPFPassFile  = flag.String("prefilter-password-file", "", "File with prefilter password")
-	flagQuiet       = flag.Bool("quiet", false, "Do not write JSON entries to stdout")
+	flagEntryType     = flag.String("entry-type", "all", "Which leaf entries to keep: all|precert|x509")
+	flagTiled         = flag.Bool("tiled", false, "Log is a static-CT (tiled) log - fetch binary tiles instead of get-entries")
+	flagQPS           = flag.Float64("qps", 0, "Max get-entries requests per second (0 = unlimited)")
+	flagMaxRetries    = flag.Int("max-retries", 8, "Retries per fetch/insert before giving up")
+	flagMaxPasses     = flag.Int("max-passes", 3, "Extra passes over failed ranges")
+	flagStateFile     = flag.String("state-file", "", "Resume state file (enables resume/checkpointing)")
+	flagFresh         = flag.Bool("fresh", false, "Ignore an existing state file")
+	flagSrc6          = flag.String("src6", "", "Rotate source IPv6 within this prefix (e.g. 2a01:d0:ffff:342e::/64) - requires AAAA on the log host")
+	flagTmpIP         = flag.Bool("tmpip", false, "Rotate source IPv6 across all Devices in /etc/tmpiprest.conf")
+	flagTmpIPConf     = flag.String("tmpip-conf", "/etc/tmpiprest.conf", "tmpiprest config path (used with -tmpip)")
+	flagRotKeepalive  = flag.Bool("rotate-keepalive", false, "Reuse connections in -proxy/-dial-ips rotation modes (avoids full handshake per request - use when rotation is for egress diversity, not per-request escape)")
+	flagSrc6PerReq    = flag.Bool("src6-per-request", false, "New source IP per request instead of per connection (slower: TLS per request)")
+	flagProxy         = flag.String("proxy", "", "HTTP CONNECT proxy for CT fetches, e.g. http://127.0.0.1:1080 - run tmpipproxy on the tunnel host to rotate source IPv6 there")
+	flagDialIPs       = flag.String("dial-ips", "", "Comma-separated IPs dialed instead of DNS for the log host (CDN edge spreading) - one random IP per request")
+	flagV4            = flag.Bool("v4", false, "Force IPv4 when dialing the log host (keeps bulk fetches off slow IPv6 tunnels)")
+	flagVerify        = flag.Bool("verify", false, "Differential-test fastRow against the full parser per entry; log mismatches")
+	flagProgress      = flag.Duration("progress-every", 30*time.Second, "Progress log interval")
+	flagCHDSN         = flag.String("clickhouse-dsn", "", "ClickHouse host:port, e.g. '127.0.0.1:9000'")
+	flagCHDB          = flag.String("clickhouse-database", "certstream", "ClickHouse database")
+	flagCHTable       = flag.String("clickhouse-table", "certs", "ClickHouse table name")
+	flagCHUser        = flag.String("clickhouse-user", "default", "ClickHouse user")
+	flagCHPass        = flag.String("clickhouse-password", "", "ClickHouse password")
+	flagCHPassFile    = flag.String("clickhouse-password-file", "", "File containing the ClickHouse password (overrides -clickhouse-password)")
+	flagCHHTTP        = flag.Bool("clickhouse-http", false, "Use HTTP protocol instead of native (8123 endpoints)")
+	flagPFDSN         = flag.String("prefilter-dsn", "", "Optional ClickHouse host:port of a LOCAL seen_certs copy as dedup prefilter")
+	flagPFDB          = flag.String("prefilter-database", "certstream", "Prefilter database")
+	flagPFUser        = flag.String("prefilter-user", "default", "Prefilter user")
+	flagPFPass        = flag.String("prefilter-password", "", "Prefilter password")
+	flagPFPassFile    = flag.String("prefilter-password-file", "", "File with prefilter password")
+	flagShadowAddr    = flag.String("certdedup-addr", "", "Optional certdedup host:port for shadow comparison (production decisions unchanged)")
+	flagQuiet         = flag.Bool("quiet", false, "Do not write JSON entries to stdout")
 )
 
 func min64(a, b int64) int64 {
@@ -538,9 +539,9 @@ func rowBytes(r *CertificateRow) int {
 // and returns the surviving rows plus their dedup keys. On lookup failure it
 // warns and passes everything through - a rare dupe beats a dropped cert.
 // When chConn is nil (dry runs) it is a no-op.
-func filterSeen(ctx context.Context, chConn clickhouse.Conn, db string, rows []CertificateRow) ([]CertificateRow, []string) {
+func filterSeen(ctx context.Context, chConn clickhouse.Conn, db string, rows []CertificateRow) ([]CertificateRow, []string, []string, map[string]bool) {
 	if chConn == nil || len(rows) == 0 {
-		return rows, nil
+		return rows, nil, nil, nil
 	}
 	// local dedup first: the same cert lands in several logs within
 	// seconds, so copies frequently share one batch.
@@ -593,7 +594,7 @@ func filterSeen(ctx context.Context, chConn clickhouse.Conn, db string, rows []C
 		// millions/day fleet-wide under load, the dominant source of
 		// the store's ~61% redundant rows). Unrecorded keys merely
 		// re-dupe later - fail open, false negatives are acceptable.
-		return uniq, nil
+		return uniq, nil, keys, nil
 	}
 	var out []CertificateRow
 	fresh := keys[:0]
@@ -604,7 +605,7 @@ func filterSeen(ctx context.Context, chConn clickhouse.Conn, db string, rows []C
 		out = append(out, uniq[i])
 		fresh = append(fresh, keys[i])
 	}
-	return out, fresh
+	return out, fresh, keys, known
 }
 
 // recordSeen inserts dedup keys of freshly stored rows so later copies from
@@ -941,6 +942,10 @@ func fetchGroup(ctx context.Context, g interval, jsonClient *client.LogClient, h
 	return res
 }
 
+// shadow is the optional certdedup shadow client, set once in main when
+// -certdedup-addr is given. Nil means the shadow path is fully disabled.
+var shadow *shadowClient
+
 // commitGroup runs the clickhouse phase (dedup + insert + recordSeen) for a
 // fully fetched group. Fetch workers never wait on this - it runs on a small
 // pool of commit workers behind a bounded channel, so network-bound fetching
@@ -952,12 +957,17 @@ func commitGroup(ctx context.Context, ct commitTask, chConn, pfConn clickhouse.C
 	// single insert per group - atomic, so the group is all-or-nothing
 	if len(rows) > 0 && chConn != nil {
 		var freshKeys []string
+		var uniqKeys []string
+		var knownKeys map[string]bool
 		if pfConn != nil {
 			before := len(rows)
-			rows, freshKeys = filterSeen(ctx, pfConn, *flagPFDB, rows)
+			rows, freshKeys, uniqKeys, knownKeys = filterSeen(ctx, pfConn, *flagPFDB, rows)
 			st.prefilterDropped.Add(int64(before - len(rows)))
 		} else {
-			rows, freshKeys = filterSeen(ctx, chConn, *flagCHDB, rows)
+			rows, freshKeys, uniqKeys, knownKeys = filterSeen(ctx, chConn, *flagCHDB, rows)
+		}
+		if shadow != nil && len(uniqKeys) > 0 {
+			shadow.submit(shadowTask{allKeys: uniqKeys, known: knownKeys, fresh: freshKeys})
 		}
 		if len(rows) == 0 {
 			res.lines = ct.lines
@@ -995,9 +1005,13 @@ func commitGroup(ctx context.Context, ct commitTask, chConn, pfConn clickhouse.C
 	return res
 }
 
-
 func main() {
 	flag.Parse()
+
+	if *flagShadowAddr != "" {
+		shadow = newShadowClient()
+		log.Printf("certdedup shadow enabled against %s", *flagShadowAddr)
+	}
 
 	ctLog := *flagLog
 	if ctLog == "" {
