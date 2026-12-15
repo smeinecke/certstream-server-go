@@ -586,8 +586,14 @@ func filterSeen(ctx context.Context, chConn clickhouse.Conn, db string, rows []C
 		rrows.Close()
 	}
 	if lookupFailed {
-		// still locally deduped - all keys are fresh so they get recorded
-		return uniq, keys
+		// rows pass through unfiltered - a rare dupe beats a dropped
+		// cert. But no keys are recorded: we cannot tell which of them
+		// are truly novel, and blindly writing all of them poisons the
+		// store with duplicates of already-known keys (measured at
+		// millions/day fleet-wide under load, the dominant source of
+		// the store's ~61% redundant rows). Unrecorded keys merely
+		// re-dupe later - fail open, false negatives are acceptable.
+		return uniq, nil
 	}
 	var out []CertificateRow
 	fresh := keys[:0]
