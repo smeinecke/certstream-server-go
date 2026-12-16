@@ -165,3 +165,59 @@ actually hit.)
   as 10s query latencies throughout the incident. Measurement artifacts
   must be ruled out before trusting benchmark numbers - control queries
   (`SELECT 1`) belong in every measurement harness.
+
+## Phase-2 validation evidence (2026-12-15, certdedup v0 + fleet shadow)
+
+Prototype at github/certdedup (commits 878ae43, 26096cd). Shadow mode wired
+into certcrawler (-certdedup-addr, commit acdacac): watches prefilter traffic,
+reports to certdedup asynchronously, ClickHouse remains authoritative for all
+production decisions. Evidence sampler: systemd timer on ctwork02, 5-minute
+cadence, /root/certdedup-evidence/evidence.csv.
+
+Measured prototype properties (compressed-time and scale tests):
+
+- throughput: 562k keys/s through TCP with 12 client threads - >100x the
+  fleet-wide production need (~6.5k keys/s)
+- memory per key: 21-27 B dense-measured; power-of-2 growth steps visible in
+  production (64->1032MB doublings) exactly as predicted
+- memory release at expiry: RSS dropped 607MB -> 83MB at the exact moment of
+  generation expiry - large allocations return to the OS, the 95-day
+  lifecycle is not a slow leak
+- recovery matrix complete: WAL replay exact across repeated mid-generation
+  kills; snapshot reload exact (500k keys, correct immutability); torn tails
+  truncate; corrupt snapshots detected fail-open
+- snapshot writing must NOT hold the engine lock: first implementation wrote
+  multi-GB snapshots inside the mutex (found in review before it ever fired
+  in production). Tables now Arc-shared; immutable generations never change,
+  so the snapshotter clones the Arc under lock and streams outside it
+- worst observed lookup stall: 511ms during freeze-rehash under 100x
+  production insert load. At production rates: sub-second, once per
+  generation per day. Accepted for v0; revisit if cutover gates object
+
+Failure modes caught by validation (the ones review missed):
+
+- *WAL creation silently lost after restart*: create_new(true) fails when
+  the same-generation segment already exists (any restart mid-generation).
+  The .ok() swallow turned the daemon unpersisted while appearing healthy
+  for hours. Append-mode open + loud logging fixed (26096cd). Lesson: in a
+  fail-open design, every silent degradation path needs a loud log line -
+  "fail open" must never mean "fail invisible"
+- *protocol count-prefix mismatch* in the first load-generator client:
+  every batch rejected, client ignored error statuses and reported success.
+  Lesson: validation harnesses must verify effect (server-side counters),
+  not just absence of client errors
+
+Open measurements the shadow run is producing (updated as they resolve):
+
+- bootstrap influx curve: started flat ~5.9k keys/s (= tail of pre-existing
+  keys reappearing in traffic plus true novel keys). Must decay toward the
+  true novel-key floor; its decay shape sizes the honest memory projection
+- coverage convergence per log (cd-hit share of ch-hit keys): elephant flat
+  ~20% over the first 5 hours, hetu ~2%. Flatness at hour-scale means
+  duplicate recurrence horizons are longer than hours - the curve shape
+  over days answers how long, which is the retention evidence the destroyed
+  pre-ALTER timestamps could never provide
+- elephant cd-hit/ch-miss consistently high (thousands per window):
+  certdedup catching duplicates ClickHouse misses (write-visibility lag and
+  fail-open holes) - candidate evidence the RAM layer can exceed the
+  store-of-record's effective accuracy in the windows that matter
